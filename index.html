@@ -522,8 +522,12 @@ function WalletDashboardApp() {
   const [ghToken, setGhToken] = useState("");
   const [ghGistId, setGhGistId] = useState("");
   const [gistBusy, setGistBusy] = useState(false);
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+  const [lastAutoBackupAt, setLastAutoBackupAt] = useState(null);
   const fileInputRef = useRef(null);
   const saveTimer = useRef(null);
+  const autoBackupTimer = useRef(null);
+  const skipNextAutoBackup = useRef(true);
   useEffect(() => {
     (async () => {
       try {
@@ -552,6 +556,7 @@ function WalletDashboardApp() {
           const parsedGh = JSON.parse(gh.value);
           setGhToken(parsedGh.token || "");
           setGhGistId(parsedGh.gistId || "");
+          setAutoBackupEnabled(!!parsedGh.autoBackup);
         }
       } catch (e) {}
       try {
@@ -589,11 +594,12 @@ function WalletDashboardApp() {
     }
     return true;
   };
-  async function persistGhConfig(token, gistId) {
+  async function persistGhConfig(token, gistId, autoBackup = autoBackupEnabled) {
     try {
       await window.storage.set(GH_CONFIG_KEY, JSON.stringify({
         token,
-        gistId
+        gistId,
+        autoBackup
       }), false);
     } catch (e) {}
   }
@@ -724,20 +730,22 @@ function WalletDashboardApp() {
     reader.readAsText(file);
     e.target.value = "";
   }
-  async function saveToGist() {
-    if (!requireAdmin()) return;
+
+  // الوظيفة الأساسية للحفظ في Gist. تُستخدم من زر الحفظ اليدوي ومن النسخ الاحتياطي التلقائي.
+  async function pushToGist(dataToSave, {
+    silent = false
+  } = {}) {
     if (!ghToken.trim()) {
-      flashToast("أدخل GitHub Token أولاً");
-      return;
+      if (!silent) flashToast("أدخل GitHub Token أولاً");
+      return false;
     }
-    setGistBusy(true);
     try {
       const body = {
-        description: `نسخة احتياطية محفظة الادخار - ${data.accountName} - ${new Date().toLocaleDateString("ar-OM")}`,
+        description: `نسخة احتياطية محفظة الادخار - ${dataToSave.accountName} - ${new Date().toLocaleDateString("ar-OM")}`,
         public: false,
         files: {
           "wallet-data.json": {
-            content: JSON.stringify(data, null, 2)
+            content: JSON.stringify(dataToSave, null, 2)
           }
         }
       };
@@ -764,13 +772,52 @@ function WalletDashboardApp() {
       const newGistId = json.id;
       setGhGistId(newGistId);
       await persistGhConfig(ghToken.trim(), newGistId);
-      flashToast("تم حفظ نسخة البيانات في GitHub Gist");
+      if (silent) {
+        setLastAutoBackupAt(new Date());
+        flashToast("✅ تم الحفظ الاحتياطي التلقائي في GitHub");
+      } else {
+        flashToast("تم حفظ نسخة البيانات في GitHub Gist");
+      }
+      return true;
     } catch (e) {
-      flashToast("خطأ: " + (e.message || "تعذر الحفظ في GitHub"), 6000);
+      if (!silent) {
+        flashToast("خطأ: " + (e.message || "تعذر الحفظ في GitHub"), 6000);
+      }
+      return false;
+    }
+  }
+  async function saveToGist() {
+    if (!requireAdmin()) return;
+    setGistBusy(true);
+    try {
+      await pushToGist(data, {
+        silent: false
+      });
     } finally {
       setGistBusy(false);
     }
   }
+
+  // نسخ احتياطي تلقائي: كلما تغيّرت البيانات (وأنت مسجّل دخول كإداري والميزة مفعّلة)
+  // يُجدوَل حفظ صامت في GitHub بعد فترة هدوء قصيرة، بدل الاعتماد على الضغط اليدوي.
+  useEffect(() => {
+    if (loading) return;
+    if (skipNextAutoBackup.current) {
+      skipNextAutoBackup.current = false;
+      return;
+    }
+    if (!isAdmin || !autoBackupEnabled || !ghToken.trim()) return;
+    if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    autoBackupTimer.current = setTimeout(() => {
+      pushToGist(data, {
+        silent: true
+      });
+    }, 10000);
+    return () => {
+      if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, isAdmin, autoBackupEnabled]);
   async function restoreFromGist() {
     if (!requireAdmin()) return;
     if (!ghToken.trim() || !ghGistId.trim()) {
@@ -1887,7 +1934,23 @@ function WalletDashboardApp() {
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "DownloadCloud",
     size: 15
-  }), " ", gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub")), /*#__PURE__*/React.createElement("p", {
+  }), " ", gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub")), /*#__PURE__*/React.createElement("label", {
+    style: styles.autoBackupRow
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: autoBackupEnabled,
+    onChange: e => {
+      setAutoBackupEnabled(e.target.checked);
+      persistGhConfig(ghToken, ghGistId, e.target.checked);
+      flashToast(e.target.checked ? "تم تفعيل النسخ الاحتياطي التلقائي في GitHub" : "تم إيقاف النسخ الاحتياطي التلقائي");
+    }
+  }), /*#__PURE__*/React.createElement("span", null, "نسخ احتياطي تلقائي في GitHub عند كل تعديل (يحتاج Token و Gist ID محفوظين)")), autoBackupEnabled && lastAutoBackupAt && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...styles.hint,
+      marginTop: 4,
+      color: "#0B6E4F"
+    }
+  }, "آخر نسخة تلقائية: ", lastAutoBackupAt.toLocaleString("ar-OM")), /*#__PURE__*/React.createElement("p", {
     style: {
       ...styles.hint,
       marginTop: 10
@@ -2944,6 +3007,16 @@ const styles = {
     fontFamily: "'Tajawal', sans-serif",
     fontWeight: 700,
     fontSize: 12.5
+  },
+  autoBackupRow: {
+    display: "flex",
+    alignItems: "flex-start",
+    gap: 8,
+    marginTop: 12,
+    fontSize: 12,
+    color: "#444",
+    fontFamily: "'Tajawal', sans-serif",
+    cursor: "pointer"
   },
   templateTextarea: {
     width: "100%",
