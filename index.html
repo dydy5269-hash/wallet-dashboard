@@ -354,29 +354,29 @@ function Icon({
 }) {
   const map = {
     Plus: "+",
-    Minus: "\u2212",
-    X: "\u00D7",
-    Check: "\u2713",
-    ChevronRight: "\u203A",
-    ChevronLeft: "\u2039",
-    Trash2: "\uD83D\uDDD1\uFE0F",
-    Copy: "\uD83D\uDCCB",
-    Share2: "\u2197\uFE0F",
-    Printer: "\uD83D\uDDA8\uFE0F",
-    CalendarDays: "\uD83D\uDCC5",
-    Users: "\uD83D\uDC65",
-    ScrollText: "\uD83D\uDCDC",
-    ArrowRightLeft: "\u21C4",
-    Pencil: "\u270F\uFE0F",
-    Lock: "\uD83D\uDD12",
-    LogIn: "\u21AA\uFE0F",
-    LogOut: "\u21A9\uFE0F",
-    Settings: "\u2699\uFE0F",
-    UploadCloud: "\u2B06\uFE0F",
-    DownloadCloud: "\u2B07\uFE0F",
-    Github: "\uD83D\uDC19"
+    Minus: "−",
+    X: "×",
+    Check: "✓",
+    ChevronRight: "›",
+    ChevronLeft: "‹",
+    Trash2: "🗑️",
+    Copy: "📋",
+    Share2: "↗️",
+    Printer: "🖨️",
+    CalendarDays: "📅",
+    Users: "👥",
+    ScrollText: "📜",
+    ArrowRightLeft: "⇄",
+    Pencil: "✏️",
+    Lock: "🔒",
+    LogIn: "↪️",
+    LogOut: "↩️",
+    Settings: "⚙️",
+    UploadCloud: "⬆️",
+    DownloadCloud: "⬇️",
+    Github: "🐙"
   };
-  const glyph = map[name] || "\u2022";
+  const glyph = map[name] || "•";
   return React.createElement("span", {
     style: {
       fontSize: size,
@@ -390,6 +390,7 @@ function Icon({
 const STORAGE_KEY = "hoq-wallet-data-v2";
 const ADMIN_DEVICE_KEY = "hoq-wallet-admin-device";
 const GH_CONFIG_KEY = "hoq-wallet-gh-config";
+const LAST_PHONE_KEY = "hoq-wallet-last-phone";
 const MONTHS_AR = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
 const MONTHS_SHORT = ["ينا", "فبر", "مار", "أبر", "ماي", "يون", "يول", "أغس", "سبت", "أكت", "نوف", "ديس"];
 const DEFAULT_MESSAGE_TEMPLATE = `سلام عليكم ورحمة الله وبركاته
@@ -411,6 +412,7 @@ const DEFAULT_DATA = {
   selectedYear: 2026,
   selectedMonthIndex: 7,
   adminPasswordHash: "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9",
+  // كلمة المرور الافتراضية: admin123
   messageTemplate: DEFAULT_MESSAGE_TEMPLATE,
   members: [{
     id: "m1",
@@ -511,6 +513,7 @@ function WalletDashboardApp() {
   const [loginError, setLoginError] = useState("");
   const [forgotPassConfirm, setForgotPassConfirm] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState(false);
+  const [waPhone, setWaPhone] = useState("");
   const [rememberDevice, setRememberDevice] = useState(true);
   const [changePassOpen, setChangePassOpen] = useState(false);
   const [oldPass, setOldPass] = useState("");
@@ -551,6 +554,10 @@ function WalletDashboardApp() {
           setGhGistId(parsedGh.gistId || "");
         }
       } catch (e) {}
+      try {
+        const lp = await window.storage.get(LAST_PHONE_KEY, false);
+        if (lp && lp.value) setWaPhone(lp.value);
+      } catch (e) {}
     })();
   }, []);
   const persist = useCallback(next => {
@@ -588,6 +595,11 @@ function WalletDashboardApp() {
         token,
         gistId
       }), false);
+    } catch (e) {}
+  }
+  async function persistLastPhone(phone) {
+    try {
+      await window.storage.set(LAST_PHONE_KEY, phone, false);
     } catch (e) {}
   }
   async function handleLogin() {
@@ -797,11 +809,11 @@ function WalletDashboardApp() {
     }
   }
   if (loading || !data) {
-    return React.createElement("div", {
+    return /*#__PURE__*/React.createElement("div", {
       style: styles.loadingWrap
-    }, React.createElement(FontImport, null), React.createElement("div", {
+    }, /*#__PURE__*/React.createElement(FontImport, null), /*#__PURE__*/React.createElement("div", {
       style: styles.loadingSeal
-    }), React.createElement("p", {
+    }), /*#__PURE__*/React.createElement("p", {
       style: {
         fontFamily: "Tajawal, sans-serif",
         color: "#6b7d73"
@@ -814,6 +826,8 @@ function WalletDashboardApp() {
   const totalWithdrawn = data.withdrawals.reduce((s, w) => s + Number(w.amount || 0), 0);
   const totalAllPayments = data.members.reduce((s, m) => s + Object.values(m.payments).reduce((ss, v) => ss + Number(v || 0), 0), 0);
   const currentBalance = data.openingBalance + totalAllPayments - totalWithdrawn;
+
+  // سجل أثر الاستقطاعات على الرصيد: مرتّب زمنيًا، يوضح الرصيد قبل وبعد كل عملية
   const grossInflow = data.openingBalance + totalAllPayments;
   const sortedWithdrawals = [...data.withdrawals].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
   let runningBalance = grossInflow;
@@ -827,21 +841,35 @@ function WalletDashboardApp() {
       balanceAfter: after
     };
   });
+
+  // قائمة المتأخرين: متأخرات سابقة + عدم دفع الشهر المعروض حاليًا
   const arrearsList = data.members.map(m => {
     const thisMonthPaid = m.payments[selKey] || 0;
     const unpaidThisMonth = thisMonthPaid < data.monthlyDue;
     const owedThisMonth = unpaidThisMonth ? data.monthlyDue - thisMonthPaid : 0;
     const legacyOwed = Math.abs(Math.min(m.arrears, 0));
+    const legacyMonths = data.monthlyDue > 0 ? Math.round(legacyOwed / data.monthlyDue) : 0;
+    const totalMonthsOwed = legacyMonths + (unpaidThisMonth ? 1 : 0);
     return {
       id: m.id,
       name: m.name,
       unpaidThisMonth,
       owedThisMonth,
       legacyOwed,
+      legacyMonths,
+      totalMonthsOwed,
       totalOwed: legacyOwed + owedThisMonth
     };
   }).filter(x => x.totalOwed > 0).sort((a, b) => b.totalOwed - a.totalOwed);
   const totalArrears = -arrearsList.reduce((s, x) => s + x.totalOwed, 0);
+
+  // صياغة عدد الأشهر بالعربي (شهر / شهرين / ٣ أشهر ...)
+  function monthsLabel(n) {
+    if (n <= 0) return "";
+    if (n === 1) return "شهر واحد";
+    if (n === 2) return "شهرين";
+    return `${n.toLocaleString("ar-OM")} أشهر`;
+  }
   function goMonth(delta) {
     update(prev => {
       let idx = prev.selectedMonthIndex + delta;
@@ -873,6 +901,7 @@ function WalletDashboardApp() {
         };
         if (value === 0) delete payments[selKey];else payments[selKey] = value;
         const delta = value - prevVal;
+        // دفع مبلغ إضافي هذا الشهر يقلّل تلقائيًا من متأخرات هذا الشخص إن وُجدت
         let arrears = m.arrears;
         if (delta > 0 && arrears < 0) {
           arrears = Math.min(0, arrears + delta);
@@ -1071,6 +1100,15 @@ function WalletDashboardApp() {
   function shareWhatsapp() {
     window.open("https://wa.me/?text=" + encodeURIComponent(message), "_blank");
   }
+  function shareWhatsappTo() {
+    const phone = waPhone.trim().replace(/[^0-9]/g, "");
+    if (!phone) {
+      flashToast("أدخل رقم واتساب صحيح أولًا");
+      return;
+    }
+    persistLastPhone(phone);
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, "_blank");
+  }
   function escapeHtml(str) {
     return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
@@ -1095,7 +1133,7 @@ function WalletDashboardApp() {
     const arrearsRows = arrearsList.length ? arrearsList.map(x => {
       const parts = [];
       if (x.unpaidThisMonth) parts.push(`متأخر هذا الشهر (${fmt(x.owedThisMonth)} ر.ع)`);
-      if (x.legacyOwed > 0) parts.push(`متأخرات سابقة (${fmt(x.legacyOwed)} ر.ع)`);
+      if (x.legacyOwed > 0) parts.push(`متأخرات سابقة (${monthsLabel(x.legacyMonths)} — ${fmt(x.legacyOwed)} ر.ع)`);
       return `<tr><td class="name">${escapeHtml(x.name)}</td><td>${escapeHtml(parts.join(" · "))}</td><td class="neg total">-${fmt(x.totalOwed)}</td></tr>`;
     }).join("") : `<tr><td colspan="3" style="text-align:center;color:#0B6E4F;font-weight:700;">لا يوجد متأخرون 🎉</td></tr>`;
     const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>جدول المدفوعات ${yearForStats}</title>
@@ -1225,78 +1263,78 @@ function WalletDashboardApp() {
   const yearForStats = statsYear || data.selectedYear;
   const monthTotals = MONTHS_SHORT.map((_, mi) => data.members.reduce((s, m) => s + (m.payments[mKey(yearForStats, mi)] || 0), 0));
   const grandTotal = monthTotals.reduce((s, v) => s + v, 0);
-  return React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", {
     dir: "rtl",
     lang: "ar",
     style: styles.app
-  }, React.createElement(FontImport, null), toast && React.createElement("div", {
+  }, /*#__PURE__*/React.createElement(FontImport, null), toast && /*#__PURE__*/React.createElement("div", {
     style: styles.toast
-  }, toast), React.createElement("div", {
+  }, toast), /*#__PURE__*/React.createElement("div", {
     style: styles.headerCard,
     className: "no-print"
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.adminBadgeRow
-  }, isAdmin ? React.createElement("span", {
+  }, isAdmin ? /*#__PURE__*/React.createElement("span", {
     style: styles.adminBadgeOn
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Check",
     size: 12
-  }), " وضع الإدارة") : React.createElement("button", {
+  }), " وضع الإدارة") : /*#__PURE__*/React.createElement("button", {
     style: styles.adminBadgeOff,
     onClick: () => setLoginOpen(true)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Lock",
     size: 12
-  }), " دخول الإدارة")), React.createElement("div", {
+  }), " دخول الإدارة")), /*#__PURE__*/React.createElement("div", {
     style: styles.sealWrap
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.seal
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.sealInner
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: styles.sealLabel
-  }, "الرصيد الحالي"), React.createElement("span", {
+  }, "الرصيد الحالي"), /*#__PURE__*/React.createElement("span", {
     style: styles.sealAmount
-  }, fmt(currentBalance)), React.createElement("span", {
+  }, fmt(currentBalance)), /*#__PURE__*/React.createElement("span", {
     style: styles.sealCurrency
-  }, "ريال عُماني")))), React.createElement("div", {
+  }, "ريال عُماني")))), /*#__PURE__*/React.createElement("div", {
     style: styles.headerInfo
-  }, editingHeader ? React.createElement("div", {
+  }, editingHeader ? /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       flexDirection: "column",
       gap: 8
     }
-  }, React.createElement("label", {
+  }, /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "اسم الحساب"), React.createElement("input", {
+  }, "اسم الحساب"), /*#__PURE__*/React.createElement("input", {
     style: styles.input,
     value: data.accountName,
     onChange: e => update(p => ({
       ...p,
       accountName: e.target.value
     }))
-  }), React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "رقم الحساب"), React.createElement("input", {
+  }, "رقم الحساب"), /*#__PURE__*/React.createElement("input", {
     style: styles.input,
     value: data.accountNumber,
     onChange: e => update(p => ({
       ...p,
       accountNumber: e.target.value
     }))
-  }), React.createElement("div", {
+  }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8
     }
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: {
       flex: 1
     }
-  }, React.createElement("label", {
+  }, /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "الرصيد الافتتاحي (قبل بدء المتابعة)"), React.createElement("input", {
+  }, "الرصيد الافتتاحي (قبل بدء المتابعة)"), /*#__PURE__*/React.createElement("input", {
     style: styles.input,
     type: "number",
     value: data.openingBalance,
@@ -1304,13 +1342,13 @@ function WalletDashboardApp() {
       ...p,
       openingBalance: Number(e.target.value) || 0
     }))
-  })), React.createElement("div", {
+  })), /*#__PURE__*/React.createElement("div", {
     style: {
       flex: 1
     }
-  }, React.createElement("label", {
+  }, /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "قيمة الاشتراك الشهري"), React.createElement("input", {
+  }, "قيمة الاشتراك الشهري"), /*#__PURE__*/React.createElement("input", {
     style: styles.input,
     type: "number",
     value: data.monthlyDue,
@@ -1318,333 +1356,329 @@ function WalletDashboardApp() {
       ...p,
       monthlyDue: Number(e.target.value) || p.monthlyDue
     }))
-  }))), React.createElement("button", {
+  }))), /*#__PURE__*/React.createElement("button", {
     style: styles.smallPrimaryBtn,
     onClick: () => setEditingHeader(false)
-  }, "تم")) : React.createElement(React.Fragment, null, React.createElement("div", {
+  }, "تم")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: styles.monthPill
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "CalendarDays",
     size: 14
-  }), " ", MONTHS_AR[data.selectedMonthIndex], " ", data.selectedYear), React.createElement("h1", {
+  }), " ", MONTHS_AR[data.selectedMonthIndex], " ", data.selectedYear), /*#__PURE__*/React.createElement("h1", {
     style: styles.accName
-  }, data.accountName), React.createElement("p", {
+  }, data.accountName), /*#__PURE__*/React.createElement("p", {
     style: styles.accNumber
-  }, "رقم الحساب: ", data.accountNumber), React.createElement("button", {
+  }, "رقم الحساب: ", data.accountNumber), isAdmin && /*#__PURE__*/React.createElement("button", {
     style: styles.editLink,
     onClick: () => {
       if (requireAdmin()) setEditingHeader(true);
     }
-  }, "تعديل بيانات الحساب")))), React.createElement("div", {
+  }, "تعديل بيانات الحساب")))), /*#__PURE__*/React.createElement("div", {
     style: styles.tabs,
     className: "no-print"
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: {
       ...styles.tabBtn,
       ...(tab === "home" ? styles.tabBtnActive : {})
     },
     onClick: () => setTab("home")
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Users",
     size: 16
-  }), " الأعضاء"), React.createElement("button", {
+  }), " الأعضاء"), /*#__PURE__*/React.createElement("button", {
     style: {
       ...styles.tabBtn,
       ...(tab === "stats" ? styles.tabBtnActive : {})
     },
     onClick: () => setTab("stats")
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "ScrollText",
     size: 16
-  }), " الإحصائيات"), React.createElement("button", {
+  }), " الإحصائيات"), /*#__PURE__*/React.createElement("button", {
     style: {
       ...styles.tabBtn,
       ...(tab === "settings" ? styles.tabBtnActive : {})
     },
     onClick: () => setTab("settings")
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Settings",
     size: 16
-  }), " الإعدادات")), tab === "home" && React.createElement(React.Fragment, null, React.createElement("div", {
+  }), " الإعدادات")), tab === "home" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: styles.monthNav,
     className: "no-print"
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.navArrow,
     onClick: () => goMonth(1)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "ChevronRight",
     size: 18
-  })), React.createElement("div", {
+  })), /*#__PURE__*/React.createElement("div", {
     style: styles.navLabel
-  }, MONTHS_AR[data.selectedMonthIndex], " ", data.selectedYear), React.createElement("button", {
+  }, MONTHS_AR[data.selectedMonthIndex], " ", data.selectedYear), /*#__PURE__*/React.createElement("button", {
     style: styles.navArrow,
     onClick: () => goMonth(-1)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "ChevronLeft",
     size: 18
-  }))), React.createElement("div", {
+  }))), /*#__PURE__*/React.createElement("div", {
     style: styles.summaryRow,
     className: "no-print"
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.summaryChip
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: styles.summaryNum
-  }, paidCount, "/", data.members.length), React.createElement("span", {
+  }, paidCount, "/", data.members.length), /*#__PURE__*/React.createElement("span", {
     style: styles.summaryLbl
-  }, "دفعوا هذا الشهر")), React.createElement("div", {
+  }, "دفعوا هذا الشهر")), /*#__PURE__*/React.createElement("div", {
     style: styles.summaryChip
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: {
       ...styles.summaryNum,
       color: "#0B6E4F"
     }
-  }, fmt(totalCollectedThisMonth)), React.createElement("span", {
+  }, fmt(totalCollectedThisMonth)), /*#__PURE__*/React.createElement("span", {
     style: styles.summaryLbl
-  }, "محصّل هذا الشهر")), React.createElement("div", {
+  }, "محصّل هذا الشهر")), /*#__PURE__*/React.createElement("div", {
     style: styles.summaryChip
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: {
       ...styles.summaryNum,
       color: totalArrears < 0 ? "#B3261E" : "#1B2A22"
     }
-  }, fmt(totalArrears)), React.createElement("span", {
+  }, fmt(totalArrears)), /*#__PURE__*/React.createElement("span", {
     style: styles.summaryLbl
-  }, "إجمالي المتأخرات"))), React.createElement("div", {
+  }, "إجمالي المتأخرات"))), /*#__PURE__*/React.createElement("div", {
     style: styles.card,
     className: "no-print"
   }, data.members.map(m => {
     const thisMonth = m.payments[selKey] || 0;
-    return React.createElement("div", {
+    return /*#__PURE__*/React.createElement("div", {
       key: m.id,
       style: styles.memberRow
-    }, React.createElement("button", {
+    }, isAdmin && /*#__PURE__*/React.createElement("button", {
       style: styles.deleteBtn,
       onClick: () => removeMember(m.id),
       "aria-label": "حذف"
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Trash2",
       size: 15
-    })), React.createElement("div", {
+    })), /*#__PURE__*/React.createElement("div", {
       style: {
         flex: 1,
         minWidth: 0
       }
-    }, editingMemberId === m.id ? React.createElement("div", {
+    }, isAdmin && editingMemberId === m.id ? /*#__PURE__*/React.createElement("div", {
       style: {
         display: "flex",
         gap: 6,
         alignItems: "center",
         marginBottom: 4
       }
-    }, React.createElement("input", {
+    }, /*#__PURE__*/React.createElement("input", {
       autoFocus: true,
       style: styles.nameEditInput,
       value: editingNameValue,
       onChange: e => setEditingNameValue(e.target.value),
       onKeyDown: e => e.key === "Enter" && saveEditName()
-    }), React.createElement("button", {
+    }), /*#__PURE__*/React.createElement("button", {
       style: styles.confirmNameBtn,
       onClick: saveEditName,
       "aria-label": "حفظ الاسم"
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Check",
       size: 14
-    }))) : React.createElement("div", {
+    }))) : /*#__PURE__*/React.createElement("div", {
       style: styles.memberNameRow
-    }, React.createElement("span", {
+    }, /*#__PURE__*/React.createElement("span", {
       style: styles.memberName
-    }, m.name), React.createElement("button", {
+    }, m.name), isAdmin && /*#__PURE__*/React.createElement("button", {
       style: styles.editNameBtn,
       onClick: () => startEditName(m),
       "aria-label": "تعديل الاسم"
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Pencil",
       size: 12
-    }))), React.createElement("div", {
+    }))), /*#__PURE__*/React.createElement("div", {
       style: styles.memberTotal
-    }, "الإجمالي منذ البداية: ", fmt(totalPaidToDate(m)), " ر.ع"), (m.arrears < 0 || thisMonth < data.monthlyDue) && React.createElement("div", {
+    }, "الإجمالي منذ البداية: ", fmt(totalPaidToDate(m)), " ر.ع"), (m.arrears < 0 || thisMonth < data.monthlyDue) && /*#__PURE__*/React.createElement("div", {
       style: styles.arrearsRow
-    }, thisMonth < data.monthlyDue && React.createElement("span", {
+    }, thisMonth < data.monthlyDue && /*#__PURE__*/React.createElement("span", {
       style: styles.unpaidTag
-    }, "متأخر هذا الشهر"), m.arrears < 0 && React.createElement(React.Fragment, null, React.createElement("span", {
+    }, "متأخر هذا الشهر"), m.arrears < 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
       style: styles.arrearsTag
-    }, fmt(m.arrears), " متأخرات سابقة"), React.createElement("button", {
+    }, fmt(m.arrears), " متأخرات سابقة (", monthsLabel(data.monthlyDue > 0 ? Math.round(Math.abs(m.arrears) / data.monthlyDue) : 0), ")"), isAdmin && /*#__PURE__*/React.createElement("button", {
       style: styles.payArrearsBtn,
       onClick: () => payArrears(m.id)
-    }, "تسديد ", data.monthlyDue)))), React.createElement("div", {
+    }, "تسديد ", data.monthlyDue)))), isAdmin ? /*#__PURE__*/React.createElement("div", {
       style: styles.amountStepper
-    }, React.createElement("button", {
+    }, /*#__PURE__*/React.createElement("button", {
       style: styles.stepBtn,
       onClick: () => bumpMemberAmount(m.id, -10)
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Minus",
       size: 13
-    })), React.createElement("input", {
+    })), /*#__PURE__*/React.createElement("input", {
       style: styles.amountInput,
       type: "number",
       value: thisMonth,
       onChange: e => setMemberAmount(m.id, e.target.value)
-    }), React.createElement("button", {
+    }), /*#__PURE__*/React.createElement("button", {
       style: styles.stepBtn,
       onClick: () => bumpMemberAmount(m.id, 10)
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Plus",
       size: 13
-    }))));
-  }), addingMember ? React.createElement("div", {
+    }))) : /*#__PURE__*/React.createElement("div", {
+      style: styles.viewOnlyAmount
+    }, fmt(thisMonth), " ر.ع"));
+  }), isAdmin && (addingMember ? /*#__PURE__*/React.createElement("div", {
     style: styles.addRow
-  }, React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("input", {
     autoFocus: true,
     style: styles.input,
     placeholder: "اسم العضو الجديد",
     value: newName,
     onChange: e => setNewName(e.target.value),
     onKeyDown: e => e.key === "Enter" && addMember()
-  }), React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("button", {
     style: styles.smallPrimaryBtn,
     onClick: addMember
-  }, "إضافة"), React.createElement("button", {
+  }, "إضافة"), /*#__PURE__*/React.createElement("button", {
     style: styles.smallGhostBtn,
     onClick: () => {
       setAddingMember(false);
       setNewName("");
     }
-  }, "إلغاء")) : React.createElement("button", {
+  }, "إلغاء")) : /*#__PURE__*/React.createElement("button", {
     style: styles.addMemberBtn,
     onClick: () => {
       if (requireAdmin()) setAddingMember(true);
     }
-  }, isAdmin ? React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Plus",
     size: 16
-  }) : React.createElement(Icon, {
-    name: "Lock",
-    size: 13
-  }), " إضافة شخص إلى المحفظة")), React.createElement("p", {
+  }), " إضافة شخص إلى المحفظة"))), /*#__PURE__*/React.createElement("p", {
     style: styles.hint,
     className: "no-print"
-  }, "استخدم السهمين لتصفح أي شهر، وعدّل مبلغ كل شخص لذلك الشهر مباشرة. \"الإجمالي منذ البداية\" يجمع كل ما دفعه هذا الشخص في كل الشهور المسجّلة. أي مبلغ تضيفه لشخص عليه متأخرات يُخصم تلقائيًا من متأخراته."), React.createElement("div", {
+  }, isAdmin ? 'استخدم السهمين لتصفح أي شهر، وعدّل مبلغ كل شخص لذلك الشهر مباشرة. "الإجمالي منذ البداية" يجمع كل ما دفعه هذا الشخص في كل الشهور المسجّلة. أي مبلغ تضيفه لشخص عليه متأخرات يُخصم تلقائيًا من متأخراته.' : "وضع المشاهدة فقط: يمكنك متابعة حالة الدفع والمتأخرات، ولا يمكن تعديل أي بيانات إلا من قبل الإدارة."), isAdmin && /*#__PURE__*/React.createElement("div", {
     style: styles.actionsGrid,
     className: "no-print"
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: {
       ...styles.actionBtn,
       width: "100%"
     },
     onClick: openAddWithdraw
-  }, isAdmin ? React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "ArrowRightLeft",
     size: 17
-  }) : React.createElement(Icon, {
-    name: "Lock",
-    size: 15
-  }), " اقتطاع من المحفظة")), React.createElement("button", {
+  }), " اقتطاع من المحفظة")), /*#__PURE__*/React.createElement("button", {
     style: styles.messageBtn,
     className: "no-print",
     onClick: () => setMessageOpen(true)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Share2",
     size: 17
-  }), " إعداد رسالة واتساب الشهرية")), tab === "stats" && React.createElement(React.Fragment, null, React.createElement("div", {
+  }), " إعداد رسالة واتساب الشهرية")), tab === "stats" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: styles.summaryRow,
     className: "no-print"
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.summaryChip
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: styles.summaryNum
-  }, data.withdrawals.length), React.createElement("span", {
+  }, data.withdrawals.length), /*#__PURE__*/React.createElement("span", {
     style: styles.summaryLbl
-  }, "عملية اقتطاع")), React.createElement("div", {
+  }, "عملية اقتطاع")), /*#__PURE__*/React.createElement("div", {
     style: styles.summaryChip
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: {
       ...styles.summaryNum,
       color: "#B3261E"
     }
-  }, fmt(totalWithdrawn)), React.createElement("span", {
+  }, fmt(totalWithdrawn)), /*#__PURE__*/React.createElement("span", {
     style: styles.summaryLbl
-  }, "إجمالي المسحوب")), React.createElement("div", {
+  }, "إجمالي المسحوب")), /*#__PURE__*/React.createElement("div", {
     style: styles.summaryChip
-  }, React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", {
     style: styles.summaryNum
-  }, fmt(currentBalance)), React.createElement("span", {
+  }, fmt(currentBalance)), /*#__PURE__*/React.createElement("span", {
     style: styles.summaryLbl
-  }, "الرصيد الحالي"))), React.createElement("div", {
+  }, "الرصيد الحالي"))), /*#__PURE__*/React.createElement("div", {
     style: styles.card,
     className: "no-print"
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, "قائمة المتأخرين (", arrearsList.length, ")"), arrearsList.length === 0 ? React.createElement("p", {
+  }, "قائمة المتأخرين (", arrearsList.length, ")"), arrearsList.length === 0 ? /*#__PURE__*/React.createElement("p", {
     style: {
       ...styles.hint,
       textAlign: "center",
       padding: "16px 0"
     }
-  }, "لا يوجد متأخرون 🎉 الجميع سدّد شهر ", MONTHS_AR[data.selectedMonthIndex]) : arrearsList.map(x => React.createElement("div", {
+  }, "لا يوجد متأخرون 🎉 الجميع سدّد شهر ", MONTHS_AR[data.selectedMonthIndex]) : arrearsList.map(x => /*#__PURE__*/React.createElement("div", {
     key: x.id,
     style: styles.arrearsListRow
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: {
       flex: 1
     }
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.memberName
-  }, x.name), React.createElement("div", {
+  }, x.name), /*#__PURE__*/React.createElement("div", {
     style: styles.arrearsBreakdown
-  }, x.unpaidThisMonth && React.createElement("span", null, "متأخر هذا الشهر (", fmt(x.owedThisMonth), " ر.ع)"), x.unpaidThisMonth && x.legacyOwed > 0 && React.createElement("span", null, " · "), x.legacyOwed > 0 && React.createElement("span", null, "متأخرات سابقة (", fmt(x.legacyOwed), " ر.ع)"))), React.createElement("div", {
+  }, x.unpaidThisMonth && /*#__PURE__*/React.createElement("span", null, "متأخر هذا الشهر (", fmt(x.owedThisMonth), " ر.ع)"), x.unpaidThisMonth && x.legacyOwed > 0 && /*#__PURE__*/React.createElement("span", null, " · "), x.legacyOwed > 0 && /*#__PURE__*/React.createElement("span", null, "متأخرات سابقة (", monthsLabel(x.legacyMonths), " — ", fmt(x.legacyOwed), " ر.ع)"))), /*#__PURE__*/React.createElement("div", {
     style: styles.arrearsTotalAmount
-  }, "-", fmt(x.totalOwed), " ر.ع")))), React.createElement("div", {
+  }, "-", fmt(x.totalOwed), " ر.ع")))), /*#__PURE__*/React.createElement("div", {
     style: styles.card
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.statsHeaderRow,
     className: "no-print"
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, "جدول المدفوعات السنوي"), React.createElement("button", {
+  }, "جدول المدفوعات السنوي"), /*#__PURE__*/React.createElement("button", {
     style: styles.printBtn,
     onClick: printAnnual
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Printer",
     size: 15
-  }), " طباعة PDF")), React.createElement("div", {
+  }), " طباعة PDF")), /*#__PURE__*/React.createElement("div", {
     style: styles.yearNav,
     className: "no-print"
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.navArrow,
     onClick: () => setStatsYear(y => (y || data.selectedYear) + 1)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "ChevronRight",
     size: 16
-  })), React.createElement("div", {
+  })), /*#__PURE__*/React.createElement("div", {
     style: styles.navLabel
-  }, yearForStats), React.createElement("button", {
+  }, yearForStats), /*#__PURE__*/React.createElement("button", {
     style: styles.navArrow,
     onClick: () => setStatsYear(y => (y || data.selectedYear) - 1)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "ChevronLeft",
     size: 16
-  }))), React.createElement("div", {
+  }))), /*#__PURE__*/React.createElement("div", {
     style: styles.tableScroll
-  }, React.createElement(AnnualTable, {
+  }, /*#__PURE__*/React.createElement(AnnualTable, {
     data: data,
     year: yearForStats,
     monthTotals: monthTotals,
     grandTotal: grandTotal,
     totalPaidToDate: totalPaidToDate
-  }))), React.createElement("div", {
+  }))), /*#__PURE__*/React.createElement("div", {
     style: styles.card,
     className: "no-print"
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.statsHeaderRow
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, "سجل الاقتطاعات"), data.withdrawals.length > 0 && React.createElement("button", {
+  }, "سجل الاقتطاعات"), data.withdrawals.length > 0 && /*#__PURE__*/React.createElement("button", {
     style: styles.printBtn,
     onClick: printWithdrawals
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Printer",
     size: 15
-  }), " طباعة PDF")), data.withdrawals.length === 0 && React.createElement("p", {
+  }), " طباعة PDF")), data.withdrawals.length === 0 && /*#__PURE__*/React.createElement("p", {
     style: {
       ...styles.hint,
       textAlign: "center",
@@ -1653,136 +1687,136 @@ function WalletDashboardApp() {
   }, "لا توجد عمليات اقتطاع مسجلة بعد"), data.withdrawals.map(w => {
     const participants = w.participantIds && w.participantIds.length ? w.participantIds : data.members.map(m => m.id);
     const share = participants.length ? Math.round(Number(w.amount) / participants.length * 100) / 100 : 0;
-    return React.createElement("div", {
+    return /*#__PURE__*/React.createElement("div", {
       key: w.id,
       style: styles.withdrawRow
-    }, React.createElement("button", {
+    }, isAdmin && /*#__PURE__*/React.createElement("button", {
       style: styles.deleteBtn,
       onClick: () => removeWithdrawal(w.id),
       "aria-label": "حذف"
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Trash2",
       size: 15
-    })), React.createElement("div", {
+    })), /*#__PURE__*/React.createElement("div", {
       style: {
         flex: 1
       }
-    }, React.createElement("div", {
+    }, /*#__PURE__*/React.createElement("div", {
       style: styles.wReason
-    }, w.reason), React.createElement("div", {
+    }, w.reason), /*#__PURE__*/React.createElement("div", {
       style: styles.wDate
-    }, w.date), React.createElement("div", {
+    }, w.date), /*#__PURE__*/React.createElement("div", {
       style: styles.wShare
-    }, participants.length, " مشارك · نصيب الفرد ", fmt(share), " ر.ع")), React.createElement("div", {
+    }, participants.length, " مشارك · نصيب الفرد ", fmt(share), " ر.ع")), /*#__PURE__*/React.createElement("div", {
       style: {
         display: "flex",
         flexDirection: "column",
         alignItems: "flex-end",
         gap: 6
       }
-    }, React.createElement("div", {
+    }, /*#__PURE__*/React.createElement("div", {
       style: styles.wAmount
-    }, "-", fmt(Number(w.amount)), " ر.ع"), React.createElement("button", {
+    }, "-", fmt(Number(w.amount)), " ر.ع"), isAdmin && /*#__PURE__*/React.createElement("button", {
       style: styles.editWithdrawBtn,
       onClick: () => openEditWithdraw(w)
-    }, React.createElement(Icon, {
+    }, /*#__PURE__*/React.createElement(Icon, {
       name: "Pencil",
       size: 11
     }), " الأعضاء")));
-  })), withdrawalLedger.length > 0 && React.createElement("div", {
+  })), withdrawalLedger.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: styles.card,
     className: "no-print"
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, "أثر الاستقطاعات على الرصيد"), React.createElement("div", {
+  }, "أثر الاستقطاعات على الرصيد"), /*#__PURE__*/React.createElement("div", {
     style: styles.tableScroll
-  }, React.createElement("table", {
+  }, /*#__PURE__*/React.createElement("table", {
     style: styles.matrixTable
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", {
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
     style: styles.matrixTh
-  }, "التاريخ"), React.createElement("th", {
+  }, "التاريخ"), /*#__PURE__*/React.createElement("th", {
     style: styles.matrixTh
-  }, "السبب"), React.createElement("th", {
+  }, "السبب"), /*#__PURE__*/React.createElement("th", {
     style: styles.matrixTh
-  }, "المبلغ"), React.createElement("th", {
+  }, "المبلغ"), /*#__PURE__*/React.createElement("th", {
     style: styles.matrixTh
-  }, "الرصيد قبل الاستقطاع"), React.createElement("th", {
+  }, "الرصيد قبل الاستقطاع"), /*#__PURE__*/React.createElement("th", {
     style: styles.matrixTh
-  }, "الرصيد بعد الاستقطاع"))), React.createElement("tbody", null, withdrawalLedger.map(w => React.createElement("tr", {
+  }, "الرصيد بعد الاستقطاع"))), /*#__PURE__*/React.createElement("tbody", null, withdrawalLedger.map(w => /*#__PURE__*/React.createElement("tr", {
     key: w.id
-  }, React.createElement("td", {
+  }, /*#__PURE__*/React.createElement("td", {
     style: styles.matrixTd
-  }, w.date), React.createElement("td", {
+  }, w.date), /*#__PURE__*/React.createElement("td", {
     style: styles.matrixTdName
-  }, w.reason), React.createElement("td", {
+  }, w.reason), /*#__PURE__*/React.createElement("td", {
     style: {
       ...styles.matrixTd,
       color: "#B3261E",
       fontWeight: 700
     }
-  }, "-", fmt(Number(w.amount))), React.createElement("td", {
+  }, "-", fmt(Number(w.amount))), /*#__PURE__*/React.createElement("td", {
     style: styles.matrixTd
-  }, fmt(w.balanceBefore)), React.createElement("td", {
+  }, fmt(w.balanceBefore)), /*#__PURE__*/React.createElement("td", {
     style: {
       ...styles.matrixTd,
       fontWeight: 700
     }
-  }, fmt(w.balanceAfter))))))), React.createElement("div", {
+  }, fmt(w.balanceAfter))))))), /*#__PURE__*/React.createElement("div", {
     style: styles.currentBalanceBanner
-  }, React.createElement("span", null, "الرصيد الحالي"), React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("span", null, "الرصيد الحالي"), /*#__PURE__*/React.createElement("span", {
     style: styles.currentBalanceBannerAmount
-  }, fmt(currentBalance), " ر.ع")))), tab === "settings" && React.createElement(React.Fragment, null, React.createElement("div", {
+  }, fmt(currentBalance), " ر.ع")))), tab === "settings" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: styles.card
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, "تسجيل دخول الإدارة"), isAdmin ? React.createElement(React.Fragment, null, React.createElement("p", {
+  }, "تسجيل دخول الإدارة"), isAdmin ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "أنت مسجّل دخول كمسؤول، ويمكنك التعديل على كل بيانات المحفظة."), React.createElement("div", {
+  }, "أنت مسجّل دخول كمسؤول، ويمكنك التعديل على كل بيانات المحفظة."), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.smallGhostBtn,
     onClick: () => setChangePassOpen(true)
-  }, "تغيير كلمة المرور"), React.createElement("button", {
+  }, "تغيير كلمة المرور"), /*#__PURE__*/React.createElement("button", {
     style: styles.logoutBtn,
     onClick: handleLogout
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "LogOut",
     size: 14
-  }), " تسجيل الخروج"))) : React.createElement(React.Fragment, null, React.createElement("p", {
+  }), " تسجيل الخروج"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "الوضع الحالي: عرض فقط. سجّل دخول الإدارة لتتمكن من إضافة/حذف الأعضاء وتعديل المبالغ والاقتطاعات."), React.createElement("button", {
+  }, "الوضع الحالي: عرض فقط. سجّل دخول الإدارة لتتمكن من إضافة/حذف الأعضاء وتعديل المبالغ والاقتطاعات."), /*#__PURE__*/React.createElement("button", {
     style: styles.primaryBtn,
     onClick: () => setLoginOpen(true)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "LogIn",
     size: 16
-  }), " تسجيل الدخول"))), React.createElement("div", {
+  }), " تسجيل الدخول"))), isAdmin && /*#__PURE__*/React.createElement("div", {
     style: styles.card
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, "نسخ احتياطي محلي"), React.createElement("p", {
+  }, "نسخ احتياطي محلي"), /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "نزّل نسخة من بيانات المحفظة كملف، أو استورد نسخة سابقة لمزامنة البيانات بين جهازين."), React.createElement("div", {
+  }, "نزّل نسخة من بيانات المحفظة كملف، أو استورد نسخة سابقة لمزامنة البيانات بين جهازين."), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.backupBtn,
     onClick: exportLocalData
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "DownloadCloud",
     size: 15
-  }), " تنزيل نسخة"), React.createElement("button", {
+  }), " تنزيل نسخة"), /*#__PURE__*/React.createElement("button", {
     style: styles.backupBtnAlt,
     onClick: triggerImportFile
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "UploadCloud",
     size: 15
-  }), " استيراد نسخة")), React.createElement("input", {
+  }), " استيراد نسخة")), /*#__PURE__*/React.createElement("input", {
     ref: fileInputRef,
     type: "file",
     accept: "application/json",
@@ -1790,22 +1824,22 @@ function WalletDashboardApp() {
       display: "none"
     },
     onChange: handleImportFile
-  })), React.createElement("div", {
+  })), isAdmin && /*#__PURE__*/React.createElement("div", {
     style: styles.card
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.sectionTitle
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Github",
     size: 15,
     style: {
       verticalAlign: "-2px",
       marginLeft: 4
     }
-  }), " مزامنة GitHub (Gist)"), React.createElement("p", {
+  }), " مزامنة GitHub (Gist)"), /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "احفظ نسخة من بيانات المحفظة في Gist خاص على GitHub، أو استرجع آخر نسخة محفوظة. لا حاجة لإنشاء مستودع."), React.createElement("label", {
+  }, "احفظ نسخة من بيانات المحفظة في Gist خاص على GitHub، أو استرجع آخر نسخة محفوظة. لا حاجة لإنشاء مستودع."), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "GitHub Token (صلاحية gist فقط)"), React.createElement("input", {
+  }, "GitHub Token (صلاحية gist فقط)"), /*#__PURE__*/React.createElement("input", {
     type: "password",
     style: styles.input,
     placeholder: "ghp_....",
@@ -1814,9 +1848,9 @@ function WalletDashboardApp() {
       setGhToken(e.target.value);
       persistGhConfig(e.target.value, ghGistId);
     }
-  }), React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "Gist ID (يُملأ تلقائيًا بعد أول حفظ)"), React.createElement("input", {
+  }, "Gist ID (يُملأ تلقائيًا بعد أول حفظ)"), /*#__PURE__*/React.createElement("input", {
     style: styles.input,
     placeholder: "فارغ عند أول استخدام",
     value: ghGistId,
@@ -1824,132 +1858,132 @@ function WalletDashboardApp() {
       setGhGistId(e.target.value);
       persistGhConfig(ghToken, e.target.value);
     }
-  }), React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("button", {
     style: styles.saveGhBtn,
     onClick: async () => {
       await persistGhConfig(ghToken, ghGistId);
       flashToast("تم حفظ الـ Token و Gist ID على هذا الجهاز، ولن يختفيا بعد التحديث");
     }
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Check",
     size: 14
-  }), " حفظ الإعدادات على هذا الجهاز"), React.createElement("div", {
+  }), " حفظ الإعدادات على هذا الجهاز"), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8,
       marginTop: 10
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.backupBtn,
     disabled: gistBusy,
     onClick: saveToGist
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "UploadCloud",
     size: 15
-  }), " ", gistBusy ? "جارٍ الحفظ…" : "حفظ نسخة في GitHub"), React.createElement("button", {
+  }), " ", gistBusy ? "جارٍ الحفظ…" : "حفظ نسخة في GitHub"), /*#__PURE__*/React.createElement("button", {
     style: styles.backupBtnAlt,
     disabled: gistBusy,
     onClick: restoreFromGist
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "DownloadCloud",
     size: 15
-  }), " ", gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub")), React.createElement("p", {
+  }), " ", gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub")), /*#__PURE__*/React.createElement("p", {
     style: {
       ...styles.hint,
       marginTop: 10
     }
-  }, "يُحفظ الـ Token على هذا الجهاز فقط ولا يُرسل لأي جهة عدا GitHub مباشرة من متصفحك."))), showWithdraw && React.createElement("div", {
+  }, "يُحفظ الـ Token على هذا الجهاز فقط ولا يُرسل لأي جهة عدا GitHub مباشرة من متصفحك."))), showWithdraw && /*#__PURE__*/React.createElement("div", {
     style: styles.overlay,
     onClick: () => setShowWithdraw(false)
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modal,
     onClick: e => e.stopPropagation()
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modalHeader
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.modalTitle
-  }, editWithdrawId ? "تعديل الاستقطاع" : "اقتطاع من المحفظة"), React.createElement("button", {
+  }, editWithdrawId ? "تعديل الاستقطاع" : "اقتطاع من المحفظة"), /*#__PURE__*/React.createElement("button", {
     style: styles.iconBtn,
     onClick: () => setShowWithdraw(false)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "X",
     size: 18
-  }))), React.createElement("label", {
+  }))), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "التاريخ"), React.createElement("input", {
+  }, "التاريخ"), /*#__PURE__*/React.createElement("input", {
     type: "date",
     style: styles.input,
     value: wDate,
     onChange: e => setWDate(e.target.value)
-  }), React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "السبب"), React.createElement("input", {
+  }, "السبب"), /*#__PURE__*/React.createElement("input", {
     style: styles.input,
     placeholder: "مثال: مناسبة عزاء / تهنئة",
     value: wReason,
     onChange: e => setWReason(e.target.value)
-  }), React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "المبلغ الإجمالي (ر.ع)"), React.createElement("input", {
+  }, "المبلغ الإجمالي (ر.ع)"), /*#__PURE__*/React.createElement("input", {
     type: "number",
     style: styles.input,
     placeholder: "0",
     value: wAmount,
     onChange: e => setWAmount(e.target.value)
-  }), React.createElement("div", {
+  }), /*#__PURE__*/React.createElement("div", {
     style: styles.participantsHeaderRow
-  }, React.createElement("label", {
+  }, /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "الأعضاء المشاركون في تحمّل المبلغ"), React.createElement("div", {
+  }, "الأعضاء المشاركون في تحمّل المبلغ"), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 6
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.tinyGhostBtn,
     onClick: () => setWParticipants(data.members.map(m => m.id))
-  }, "تحديد الكل"), React.createElement("button", {
+  }, "تحديد الكل"), /*#__PURE__*/React.createElement("button", {
     style: styles.tinyGhostBtn,
     onClick: () => setWParticipants([])
-  }, "إلغاء الكل"))), React.createElement("div", {
+  }, "إلغاء الكل"))), /*#__PURE__*/React.createElement("div", {
     style: styles.participantsList
-  }, data.members.map(m => React.createElement("label", {
+  }, data.members.map(m => /*#__PURE__*/React.createElement("label", {
     key: m.id,
     style: styles.participantItem
-  }, React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("input", {
     type: "checkbox",
     checked: wParticipants.includes(m.id),
     onChange: () => toggleParticipant(m.id)
-  }), React.createElement("span", null, m.name)))), Number(wAmount) > 0 && wParticipants.length > 0 && React.createElement("p", {
+  }), /*#__PURE__*/React.createElement("span", null, m.name)))), Number(wAmount) > 0 && wParticipants.length > 0 && /*#__PURE__*/React.createElement("p", {
     style: styles.shareHint
-  }, "نصيب كل عضو: ", fmt(Math.round(Number(wAmount) / wParticipants.length * 100) / 100), " ر.ع (موزّع على ", wParticipants.length, " من الأعضاء)"), React.createElement("button", {
+  }, "نصيب كل عضو: ", fmt(Math.round(Number(wAmount) / wParticipants.length * 100) / 100), " ر.ع (موزّع على ", wParticipants.length, " من الأعضاء)"), /*#__PURE__*/React.createElement("button", {
     style: styles.primaryBtn,
     onClick: submitWithdraw
-  }, editWithdrawId ? "حفظ التعديلات" : "تسجيل الاقتطاع"))), messageOpen && React.createElement("div", {
+  }, editWithdrawId ? "حفظ التعديلات" : "تسجيل الاقتطاع"))), messageOpen && /*#__PURE__*/React.createElement("div", {
     style: styles.overlay,
     onClick: () => {
       setMessageOpen(false);
       setEditingTemplate(false);
     }
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modal,
     onClick: e => e.stopPropagation()
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modalHeader
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.modalTitle
-  }, "رسالة واتساب الشهرية"), React.createElement("button", {
+  }, "رسالة واتساب الشهرية"), /*#__PURE__*/React.createElement("button", {
     style: styles.iconBtn,
     onClick: () => {
       setMessageOpen(false);
       setEditingTemplate(false);
     }
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "X",
     size: 18
-  }))), editingTemplate ? React.createElement(React.Fragment, null, React.createElement("p", {
+  }))), editingTemplate ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "عدّل نص الرسالة كما تريد. المتغيرات بين قوسين ", "{ }", " تُستبدل تلقائيًا بالقيم الفعلية:", " ", "{الشهر}", " ", "{السنة}", " ", "{المبلغ_الشهري}", " ", "{اسم_الحساب}", " ", "{رقم_الحساب}", " ", "{الرصيد}", " ", "{قائمة_الأعضاء}"), React.createElement("textarea", {
+  }, "عدّل نص الرسالة كما تريد. المتغيرات بين قوسين ", "{ }", " تُستبدل تلقائيًا بالقيم الفعلية:", " ", "{الشهر}", " ", "{السنة}", " ", "{المبلغ_الشهري}", " ", "{اسم_الحساب}", " ", "{رقم_الحساب}", " ", "{الرصيد}", " ", "{قائمة_الأعضاء}"), /*#__PURE__*/React.createElement("textarea", {
     style: styles.templateTextarea,
     value: data.messageTemplate,
     onChange: e => {
@@ -1959,12 +1993,12 @@ function WalletDashboardApp() {
       }));
     },
     rows: 10
-  }), React.createElement("div", {
+  }), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.smallGhostBtn,
     onClick: () => {
       if (requireAdmin()) update(p => ({
@@ -1972,144 +2006,169 @@ function WalletDashboardApp() {
         messageTemplate: DEFAULT_MESSAGE_TEMPLATE
       }));
     }
-  }, "استعادة القالب الافتراضي"), React.createElement("button", {
+  }, "استعادة القالب الافتراضي"), /*#__PURE__*/React.createElement("button", {
     style: styles.smallPrimaryBtn,
     onClick: () => setEditingTemplate(false)
-  }, "تم"))) : React.createElement(React.Fragment, null, React.createElement("pre", {
+  }, "تم"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("pre", {
     style: styles.messagePreview
-  }, message), React.createElement("button", {
+  }, message), isAdmin && /*#__PURE__*/React.createElement("button", {
     style: styles.editTemplateBtn,
     onClick: () => {
       if (requireAdmin()) setEditingTemplate(true);
     }
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Pencil",
     size: 13
-  }), " تعديل نص الرسالة"), React.createElement("div", {
+  }), " تعديل نص الرسالة"), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.primaryBtn,
     onClick: copyMessage
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Copy",
     size: 16
-  }), " نسخ الرسالة"), React.createElement("button", {
+  }), " نسخ الرسالة"), /*#__PURE__*/React.createElement("button", {
     style: styles.whatsBtn,
     onClick: shareWhatsapp
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "Share2",
     size: 16
-  }), " مشاركة عبر واتساب"))))), loginOpen && React.createElement("div", {
+  }), " مشاركة (اختر المستلم)")), /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...styles.fieldLabel,
+      marginTop: 12
+    }
+  }, "أو أرسل مباشرة لرقم واتساب محدد"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    style: {
+      ...styles.input,
+      flex: 1,
+      direction: "ltr",
+      textAlign: "right"
+    },
+    placeholder: "مثال: 96891234567",
+    value: waPhone,
+    onChange: e => setWaPhone(e.target.value)
+  }), /*#__PURE__*/React.createElement("button", {
+    style: styles.smallPrimaryBtn,
+    onClick: shareWhatsappTo
+  }, "إرسال")), /*#__PURE__*/React.createElement("p", {
+    style: styles.hint
+  }, "أدخل الرقم بالصيغة الدولية بدون + أو مسافات (رمز الدولة ثم الرقم مباشرة).")))), loginOpen && /*#__PURE__*/React.createElement("div", {
     style: styles.overlay,
     onClick: () => {
       setLoginOpen(false);
       setForgotPassConfirm(false);
     }
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modal,
     onClick: e => e.stopPropagation()
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modalHeader
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.modalTitle
-  }, forgotPassConfirm ? "إعادة تعيين كلمة المرور" : data.adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"), React.createElement("button", {
+  }, forgotPassConfirm ? "إعادة تعيين كلمة المرور" : data.adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"), /*#__PURE__*/React.createElement("button", {
     style: styles.iconBtn,
     onClick: () => {
       setLoginOpen(false);
       setForgotPassConfirm(false);
     }
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "X",
     size: 18
-  }))), forgotPassConfirm ? React.createElement(React.Fragment, null, React.createElement("p", {
+  }))), forgotPassConfirm ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "سيتم حذف كلمة المرور الحالية بالكامل، وستحتاج لإنشاء كلمة مرور جديدة فورًا. هذا الإجراء لا يمكن التراجع عنه."), React.createElement("div", {
+  }, "سيتم حذف كلمة المرور الحالية بالكامل، وستحتاج لإنشاء كلمة مرور جديدة فورًا. هذا الإجراء لا يمكن التراجع عنه."), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8,
       marginTop: 6
     }
-  }, React.createElement("button", {
+  }, /*#__PURE__*/React.createElement("button", {
     style: styles.logoutBtn,
     onClick: resetAdminPassword
-  }, "تأكيد إعادة التعيين"), React.createElement("button", {
+  }, "تأكيد إعادة التعيين"), /*#__PURE__*/React.createElement("button", {
     style: styles.smallGhostBtn,
     onClick: () => setForgotPassConfirm(false)
-  }, "تراجع"))) : React.createElement(React.Fragment, null, !data.adminPasswordHash && React.createElement("p", {
+  }, "تراجع"))) : /*#__PURE__*/React.createElement(React.Fragment, null, !data.adminPasswordHash && /*#__PURE__*/React.createElement("p", {
     style: styles.hint
-  }, "لا توجد كلمة مرور إدارة بعد. أنشئ واحدة الآن لحماية التعديل على المحفظة."), React.createElement("label", {
+  }, "لا توجد كلمة مرور إدارة بعد. أنشئ واحدة الآن لحماية التعديل على المحفظة."), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "كلمة المرور"), React.createElement("input", {
+  }, "كلمة المرور"), /*#__PURE__*/React.createElement("input", {
     type: "password",
     style: styles.input,
     value: loginPass,
     onChange: e => setLoginPass(e.target.value),
     onKeyDown: e => e.key === "Enter" && handleLogin()
-  }), !data.adminPasswordHash && React.createElement(React.Fragment, null, React.createElement("label", {
+  }), !data.adminPasswordHash && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "تأكيد كلمة المرور"), React.createElement("input", {
+  }, "تأكيد كلمة المرور"), /*#__PURE__*/React.createElement("input", {
     type: "password",
     style: styles.input,
     value: loginConfirm,
     onChange: e => setLoginConfirm(e.target.value)
-  })), React.createElement("label", {
+  })), /*#__PURE__*/React.createElement("label", {
     style: styles.checkboxRow
-  }, React.createElement("input", {
+  }, /*#__PURE__*/React.createElement("input", {
     type: "checkbox",
     checked: rememberDevice,
     onChange: e => setRememberDevice(e.target.checked)
-  }), React.createElement("span", null, "تذكرني على هذا الجهاز")), loginError && React.createElement("p", {
+  }), /*#__PURE__*/React.createElement("span", null, "تذكرني على هذا الجهاز")), loginError && /*#__PURE__*/React.createElement("p", {
     style: styles.errorText
-  }, loginError), React.createElement("button", {
+  }, loginError), /*#__PURE__*/React.createElement("button", {
     style: styles.primaryBtn,
     onClick: handleLogin
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "LogIn",
     size: 16
-  }), " ", data.adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"), data.adminPasswordHash && React.createElement("button", {
+  }), " ", data.adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"), data.adminPasswordHash && /*#__PURE__*/React.createElement("button", {
     style: styles.forgotLink,
     onClick: () => setForgotPassConfirm(true)
-  }, "نسيت كلمة المرور؟")))), changePassOpen && React.createElement("div", {
+  }, "نسيت كلمة المرور؟")))), changePassOpen && /*#__PURE__*/React.createElement("div", {
     style: styles.overlay,
     onClick: () => setChangePassOpen(false)
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modal,
     onClick: e => e.stopPropagation()
-  }, React.createElement("div", {
+  }, /*#__PURE__*/React.createElement("div", {
     style: styles.modalHeader
-  }, React.createElement("h3", {
+  }, /*#__PURE__*/React.createElement("h3", {
     style: styles.modalTitle
-  }, "تغيير كلمة مرور الإدارة"), React.createElement("button", {
+  }, "تغيير كلمة مرور الإدارة"), /*#__PURE__*/React.createElement("button", {
     style: styles.iconBtn,
     onClick: () => setChangePassOpen(false)
-  }, React.createElement(Icon, {
+  }, /*#__PURE__*/React.createElement(Icon, {
     name: "X",
     size: 18
-  }))), React.createElement("label", {
+  }))), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "كلمة المرور الحالية"), React.createElement("input", {
+  }, "كلمة المرور الحالية"), /*#__PURE__*/React.createElement("input", {
     type: "password",
     style: styles.input,
     value: oldPass,
     onChange: e => setOldPass(e.target.value)
-  }), React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "كلمة المرور الجديدة"), React.createElement("input", {
+  }, "كلمة المرور الجديدة"), /*#__PURE__*/React.createElement("input", {
     type: "password",
     style: styles.input,
     value: newPass,
     onChange: e => setNewPass(e.target.value)
-  }), React.createElement("label", {
+  }), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
-  }, "تأكيد كلمة المرور الجديدة"), React.createElement("input", {
+  }, "تأكيد كلمة المرور الجديدة"), /*#__PURE__*/React.createElement("input", {
     type: "password",
     style: styles.input,
     value: newPass2,
     onChange: e => setNewPass2(e.target.value)
-  }), React.createElement("button", {
+  }), /*#__PURE__*/React.createElement("button", {
     style: styles.primaryBtn,
     onClick: handleChangePassword
   }, "حفظ كلمة المرور الجديدة"))));
@@ -2122,20 +2181,20 @@ function AnnualTable({
   totalPaidToDate,
   printMode
 }) {
-  return React.createElement("table", {
+  return /*#__PURE__*/React.createElement("table", {
     style: printMode ? printStyles.table : styles.matrixTable
-  }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", {
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", {
     style: printMode ? printStyles.th : styles.matrixTh
-  }, "الاسم"), MONTHS_SHORT.map((_, mi) => React.createElement("th", {
+  }, "الاسم"), MONTHS_SHORT.map((_, mi) => /*#__PURE__*/React.createElement("th", {
     key: mi,
     style: printMode ? printStyles.th : styles.matrixTh
-  }, (mi + 1).toLocaleString("ar-OM"))), React.createElement("th", {
+  }, (mi + 1).toLocaleString("ar-OM"))), /*#__PURE__*/React.createElement("th", {
     style: printMode ? printStyles.th : styles.matrixTh
-  }, "الإجمالي"))), React.createElement("tbody", null, data.members.map(m => {
+  }, "الإجمالي"))), /*#__PURE__*/React.createElement("tbody", null, data.members.map(m => {
     const yearTotal = MONTHS_SHORT.reduce((s, _, mi) => s + (m.payments[mKey(year, mi)] || 0), 0);
-    return React.createElement("tr", {
+    return /*#__PURE__*/React.createElement("tr", {
       key: m.id
-    }, React.createElement("td", {
+    }, /*#__PURE__*/React.createElement("td", {
       style: printMode ? printStyles.tdName : styles.matrixTdName
     }, m.name), MONTHS_SHORT.map((_, mi) => {
       const v = m.payments[mKey(year, mi)] || 0;
@@ -2151,31 +2210,31 @@ function AnnualTable({
       };else colorStyle = {
         color: "#B7ADA0"
       };
-      return React.createElement("td", {
+      return /*#__PURE__*/React.createElement("td", {
         key: mi,
         style: {
           ...cellStyle,
           ...colorStyle
         }
       }, v > 0 ? fmt(v) : "—");
-    }), React.createElement("td", {
+    }), /*#__PURE__*/React.createElement("td", {
       style: {
         ...(printMode ? printStyles.td : styles.matrixTd),
         fontWeight: 800
       }
     }, fmt(yearTotal)));
-  }), React.createElement("tr", null, React.createElement("td", {
+  }), /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("td", {
     style: {
       ...(printMode ? printStyles.tdName : styles.matrixTdName),
       fontWeight: 800
     }
-  }, "الإجمالي الشهري"), monthTotals.map((t, i) => React.createElement("td", {
+  }, "الإجمالي الشهري"), monthTotals.map((t, i) => /*#__PURE__*/React.createElement("td", {
     key: i,
     style: {
       ...(printMode ? printStyles.td : styles.matrixTd),
       fontWeight: 800
     }
-  }, t > 0 ? fmt(t) : "—")), React.createElement("td", {
+  }, t > 0 ? fmt(t) : "—")), /*#__PURE__*/React.createElement("td", {
     style: {
       ...(printMode ? printStyles.td : styles.matrixTd),
       fontWeight: 800,
@@ -2184,7 +2243,7 @@ function AnnualTable({
   }, fmt(grandTotal)))));
 }
 function FontImport() {
-  return React.createElement("style", null, `
+  return /*#__PURE__*/React.createElement("style", null, `
       @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@500;700;800&family=Tajawal:wght@400;500;700&display=swap');
       * { box-sizing: border-box; }
       @keyframes spin { to { transform: rotate(360deg); } }
@@ -2603,6 +2662,16 @@ const styles = {
     alignItems: "center",
     gap: 4,
     flexShrink: 0
+  },
+  viewOnlyAmount: {
+    flexShrink: 0,
+    fontFamily: "'Cairo', sans-serif",
+    fontWeight: 800,
+    fontSize: 13.5,
+    color: "#0B6E4F",
+    background: "#EAF5EF",
+    padding: "6px 12px",
+    borderRadius: 999
   },
   stepBtn: {
     width: 26,
