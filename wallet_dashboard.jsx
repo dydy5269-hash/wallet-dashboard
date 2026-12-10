@@ -106,8 +106,12 @@ export default function WalletDashboard() {
   const [ghToken, setGhToken] = useState("");
   const [ghGistId, setGhGistId] = useState("");
   const [gistBusy, setGistBusy] = useState(false);
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+  const [lastAutoBackupAt, setLastAutoBackupAt] = useState(null);
   const fileInputRef = useRef(null);
   const saveTimer = useRef(null);
+  const autoBackupTimer = useRef(null);
+  const skipNextAutoBackup = useRef(true);
 
   useEffect(() => {
     (async () => {
@@ -137,6 +141,7 @@ export default function WalletDashboard() {
           const parsedGh = JSON.parse(gh.value);
           setGhToken(parsedGh.token || "");
           setGhGistId(parsedGh.gistId || "");
+          setAutoBackupEnabled(!!parsedGh.autoBackup);
         }
       } catch (e) {}
       try {
@@ -179,9 +184,9 @@ export default function WalletDashboard() {
     return true;
   };
 
-  async function persistGhConfig(token, gistId) {
+  async function persistGhConfig(token, gistId, autoBackup = autoBackupEnabled) {
     try {
-      await window.storage.set(GH_CONFIG_KEY, JSON.stringify({ token, gistId }), false);
+      await window.storage.set(GH_CONFIG_KEY, JSON.stringify({ token, gistId, autoBackup }), false);
     } catch (e) {}
   }
 
@@ -309,18 +314,17 @@ export default function WalletDashboard() {
     e.target.value = "";
   }
 
-  async function saveToGist() {
-    if (!requireAdmin()) return;
+  // الوظيفة الأساسية للحفظ في Gist. تُستخدم من زر الحفظ اليدوي ومن النسخ الاحتياطي التلقائي.
+  async function pushToGist(dataToSave, { silent = false } = {}) {
     if (!ghToken.trim()) {
-      flashToast("أدخل GitHub Token أولاً");
-      return;
+      if (!silent) flashToast("أدخل GitHub Token أولاً");
+      return false;
     }
-    setGistBusy(true);
     try {
       const body = {
-        description: `نسخة احتياطية محفظة الادخار - ${data.accountName} - ${new Date().toLocaleDateString("ar-OM")}`,
+        description: `نسخة احتياطية محفظة الادخار - ${dataToSave.accountName} - ${new Date().toLocaleDateString("ar-OM")}`,
         public: false,
-        files: { "wallet-data.json": { content: JSON.stringify(data, null, 2) } },
+        files: { "wallet-data.json": { content: JSON.stringify(dataToSave, null, 2) } },
       };
       const url = ghGistId.trim() ? `https://api.github.com/gists/${ghGistId.trim()}` : "https://api.github.com/gists";
       const method = ghGistId.trim() ? "PATCH" : "POST";
@@ -345,13 +349,49 @@ export default function WalletDashboard() {
       const newGistId = json.id;
       setGhGistId(newGistId);
       await persistGhConfig(ghToken.trim(), newGistId);
-      flashToast("تم حفظ نسخة البيانات في GitHub Gist");
+      if (silent) {
+        setLastAutoBackupAt(new Date());
+        flashToast("✅ تم الحفظ الاحتياطي التلقائي في GitHub");
+      } else {
+        flashToast("تم حفظ نسخة البيانات في GitHub Gist");
+      }
+      return true;
     } catch (e) {
-      flashToast("خطأ: " + (e.message || "تعذر الحفظ في GitHub"), 6000);
+      if (!silent) {
+        flashToast("خطأ: " + (e.message || "تعذر الحفظ في GitHub"), 6000);
+      }
+      return false;
+    }
+  }
+
+  async function saveToGist() {
+    if (!requireAdmin()) return;
+    setGistBusy(true);
+    try {
+      await pushToGist(data, { silent: false });
     } finally {
       setGistBusy(false);
     }
   }
+
+  // نسخ احتياطي تلقائي: كلما تغيّرت البيانات (وأنت مسجّل دخول كإداري والميزة مفعّلة)
+  // يُجدوَل حفظ صامت في GitHub بعد فترة هدوء قصيرة، بدل الاعتماد على الضغط اليدوي.
+  useEffect(() => {
+    if (loading) return;
+    if (skipNextAutoBackup.current) {
+      skipNextAutoBackup.current = false;
+      return;
+    }
+    if (!isAdmin || !autoBackupEnabled || !ghToken.trim()) return;
+    if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    autoBackupTimer.current = setTimeout(() => {
+      pushToGist(data, { silent: true });
+    }, 10000);
+    return () => {
+      if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, isAdmin, autoBackupEnabled]);
 
   async function restoreFromGist() {
     if (!requireAdmin()) return;
@@ -1266,6 +1306,23 @@ export default function WalletDashboard() {
                 <DownloadCloud size={15} /> {gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub"}
               </button>
             </div>
+            <label style={styles.autoBackupRow}>
+              <input
+                type="checkbox"
+                checked={autoBackupEnabled}
+                onChange={(e) => {
+                  setAutoBackupEnabled(e.target.checked);
+                  persistGhConfig(ghToken, ghGistId, e.target.checked);
+                  flashToast(e.target.checked ? "تم تفعيل النسخ الاحتياطي التلقائي في GitHub" : "تم إيقاف النسخ الاحتياطي التلقائي");
+                }}
+              />
+              <span>نسخ احتياطي تلقائي في GitHub عند كل تعديل (يحتاج Token و Gist ID محفوظين)</span>
+            </label>
+            {autoBackupEnabled && lastAutoBackupAt && (
+              <p style={{ ...styles.hint, marginTop: 4, color: "#0B6E4F" }}>
+                آخر نسخة تلقائية: {lastAutoBackupAt.toLocaleString("ar-OM")}
+              </p>
+            )}
             <p style={{ ...styles.hint, marginTop: 10 }}>
               يُحفظ الـ Token على هذا الجهاز فقط ولا يُرسل لأي جهة عدا GitHub مباشرة من متصفحك.
             </p>
@@ -1598,6 +1655,7 @@ const styles = {
   errorText: { color: "#B3261E", fontSize: 12.5, margin: "4px 0 0" },
   forgotLink: { marginTop: 10, background: "transparent", border: "none", color: "#6b7d73", fontSize: 12.5, textDecoration: "underline", fontFamily: "'Tajawal', sans-serif", alignSelf: "center" },
   saveGhBtn: { marginTop: 8, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, width: "100%", padding: "9px 0", borderRadius: 10, border: "1px solid #C9A227", background: "#FDF6E3", color: "#8A6D1A", fontFamily: "'Tajawal', sans-serif", fontWeight: 700, fontSize: 12.5 },
+  autoBackupRow: { display: "flex", alignItems: "flex-start", gap: 8, marginTop: 12, fontSize: 12, color: "#444", fontFamily: "'Tajawal', sans-serif", cursor: "pointer" },
   templateTextarea: { width: "100%", padding: "10px 12px", borderRadius: 10, border: "1px solid #E3DCC9", fontFamily: "'Tajawal', sans-serif", fontSize: 13, background: "#FCFAF4", resize: "vertical", lineHeight: 1.8, marginBottom: 8 },
   editTemplateBtn: { display: "flex", alignItems: "center", justifyContent: "center", gap: 6, width: "100%", padding: "9px 0", borderRadius: 10, border: "1px dashed #B9CFC2", background: "transparent", color: "#0B6E4F", fontFamily: "'Tajawal', sans-serif", fontWeight: 700, fontSize: 12.5, marginBottom: 8 },
   whatsBtn: { marginTop: 10, padding: "12px 0", borderRadius: 12, border: "none", background: "#25D366", color: "#fff", fontFamily: "'Tajawal', sans-serif", fontWeight: 700, fontSize: 14, display: "flex", alignItems: "center", justifyContent: "center", gap: 6, flex: 1 },
