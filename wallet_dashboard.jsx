@@ -4,6 +4,7 @@ import { Plus, Trash2, Copy, Share2, X, ChevronRight, ChevronLeft, Printer, Cale
 const STORAGE_KEY = "hoq-wallet-data-v2";
 const ADMIN_DEVICE_KEY = "hoq-wallet-admin-device";
 const GH_CONFIG_KEY = "hoq-wallet-gh-config";
+const LAST_PHONE_KEY = "hoq-wallet-last-phone";
 
 const MONTHS_AR = ["يناير","فبراير","مارس","أبريل","مايو","يونيو","يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
 const MONTHS_SHORT = ["ينا","فبر","مار","أبر","ماي","يون","يول","أغس","سبت","أكت","نوف","ديس"];
@@ -96,6 +97,7 @@ export default function WalletDashboard() {
   const [loginError, setLoginError] = useState("");
   const [forgotPassConfirm, setForgotPassConfirm] = useState(false);
   const [editingTemplate, setEditingTemplate] = useState(false);
+  const [waPhone, setWaPhone] = useState("");
   const [rememberDevice, setRememberDevice] = useState(true);
   const [changePassOpen, setChangePassOpen] = useState(false);
   const [oldPass, setOldPass] = useState("");
@@ -137,6 +139,10 @@ export default function WalletDashboard() {
           setGhGistId(parsedGh.gistId || "");
         }
       } catch (e) {}
+      try {
+        const lp = await window.storage.get(LAST_PHONE_KEY, false);
+        if (lp && lp.value) setWaPhone(lp.value);
+      } catch (e) {}
     })();
   }, []);
 
@@ -176,6 +182,12 @@ export default function WalletDashboard() {
   async function persistGhConfig(token, gistId) {
     try {
       await window.storage.set(GH_CONFIG_KEY, JSON.stringify({ token, gistId }), false);
+    } catch (e) {}
+  }
+
+  async function persistLastPhone(phone) {
+    try {
+      await window.storage.set(LAST_PHONE_KEY, phone, false);
     } catch (e) {}
   }
 
@@ -414,11 +426,30 @@ export default function WalletDashboard() {
       const unpaidThisMonth = thisMonthPaid < data.monthlyDue;
       const owedThisMonth = unpaidThisMonth ? data.monthlyDue - thisMonthPaid : 0;
       const legacyOwed = Math.abs(Math.min(m.arrears, 0));
-      return { id: m.id, name: m.name, unpaidThisMonth, owedThisMonth, legacyOwed, totalOwed: legacyOwed + owedThisMonth };
+      const legacyMonths = data.monthlyDue > 0 ? Math.round(legacyOwed / data.monthlyDue) : 0;
+      const totalMonthsOwed = legacyMonths + (unpaidThisMonth ? 1 : 0);
+      return {
+        id: m.id,
+        name: m.name,
+        unpaidThisMonth,
+        owedThisMonth,
+        legacyOwed,
+        legacyMonths,
+        totalMonthsOwed,
+        totalOwed: legacyOwed + owedThisMonth,
+      };
     })
     .filter((x) => x.totalOwed > 0)
     .sort((a, b) => b.totalOwed - a.totalOwed);
   const totalArrears = -arrearsList.reduce((s, x) => s + x.totalOwed, 0);
+
+  // صياغة عدد الأشهر بالعربي (شهر / شهرين / ٣ أشهر ...)
+  function monthsLabel(n) {
+    if (n <= 0) return "";
+    if (n === 1) return "شهر واحد";
+    if (n === 2) return "شهرين";
+    return `${n.toLocaleString("ar-OM")} أشهر`;
+  }
 
   function goMonth(delta) {
     update((prev) => {
@@ -634,6 +665,15 @@ export default function WalletDashboard() {
   function shareWhatsapp() {
     window.open("https://wa.me/?text=" + encodeURIComponent(message), "_blank");
   }
+  function shareWhatsappTo() {
+    const phone = waPhone.trim().replace(/[^0-9]/g, "");
+    if (!phone) {
+      flashToast("أدخل رقم واتساب صحيح أولًا");
+      return;
+    }
+    persistLastPhone(phone);
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, "_blank");
+  }
 
   function escapeHtml(str) {
     return String(str)
@@ -670,7 +710,7 @@ export default function WalletDashboard() {
           .map((x) => {
             const parts = [];
             if (x.unpaidThisMonth) parts.push(`متأخر هذا الشهر (${fmt(x.owedThisMonth)} ر.ع)`);
-            if (x.legacyOwed > 0) parts.push(`متأخرات سابقة (${fmt(x.legacyOwed)} ر.ع)`);
+            if (x.legacyOwed > 0) parts.push(`متأخرات سابقة (${monthsLabel(x.legacyMonths)} — ${fmt(x.legacyOwed)} ر.ع)`);
             return `<tr><td class="name">${escapeHtml(x.name)}</td><td>${escapeHtml(parts.join(" · "))}</td><td class="neg total">-${fmt(x.totalOwed)}</td></tr>`;
           })
           .join("")
@@ -876,7 +916,9 @@ export default function WalletDashboard() {
               </div>
               <h1 style={styles.accName}>{data.accountName}</h1>
               <p style={styles.accNumber}>رقم الحساب: {data.accountNumber}</p>
-              <button style={styles.editLink} onClick={() => { if (requireAdmin()) setEditingHeader(true); }}>تعديل بيانات الحساب</button>
+              {isAdmin && (
+                <button style={styles.editLink} onClick={() => { if (requireAdmin()) setEditingHeader(true); }}>تعديل بيانات الحساب</button>
+              )}
             </>
           )}
         </div>
@@ -925,11 +967,13 @@ export default function WalletDashboard() {
               const thisMonth = m.payments[selKey] || 0;
               return (
                 <div key={m.id} style={styles.memberRow}>
-                  <button style={styles.deleteBtn} onClick={() => removeMember(m.id)} aria-label="حذف">
-                    <Trash2 size={15} />
-                  </button>
+                  {isAdmin && (
+                    <button style={styles.deleteBtn} onClick={() => removeMember(m.id)} aria-label="حذف">
+                      <Trash2 size={15} />
+                    </button>
+                  )}
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    {editingMemberId === m.id ? (
+                    {isAdmin && editingMemberId === m.id ? (
                       <div style={{ display: "flex", gap: 6, alignItems: "center", marginBottom: 4 }}>
                         <input
                           autoFocus
@@ -945,9 +989,11 @@ export default function WalletDashboard() {
                     ) : (
                       <div style={styles.memberNameRow}>
                         <span style={styles.memberName}>{m.name}</span>
-                        <button style={styles.editNameBtn} onClick={() => startEditName(m)} aria-label="تعديل الاسم">
-                          <Pencil size={12} />
-                        </button>
+                        {isAdmin && (
+                          <button style={styles.editNameBtn} onClick={() => startEditName(m)} aria-label="تعديل الاسم">
+                            <Pencil size={12} />
+                          </button>
+                        )}
                       </div>
                     )}
                     <div style={styles.memberTotal}>الإجمالي منذ البداية: {fmt(totalPaidToDate(m))} ر.ع</div>
@@ -958,28 +1004,34 @@ export default function WalletDashboard() {
                         )}
                         {m.arrears < 0 && (
                           <>
-                            <span style={styles.arrearsTag}>{fmt(m.arrears)} متأخرات سابقة</span>
-                            <button style={styles.payArrearsBtn} onClick={() => payArrears(m.id)}>تسديد {data.monthlyDue}</button>
+                            <span style={styles.arrearsTag}>{fmt(m.arrears)} متأخرات سابقة ({monthsLabel(data.monthlyDue > 0 ? Math.round(Math.abs(m.arrears) / data.monthlyDue) : 0)})</span>
+                            {isAdmin && (
+                              <button style={styles.payArrearsBtn} onClick={() => payArrears(m.id)}>تسديد {data.monthlyDue}</button>
+                            )}
                           </>
                         )}
                       </div>
                     )}
                   </div>
-                  <div style={styles.amountStepper}>
-                    <button style={styles.stepBtn} onClick={() => bumpMemberAmount(m.id, -10)}><Minus size={13} /></button>
-                    <input
-                      style={styles.amountInput}
-                      type="number"
-                      value={thisMonth}
-                      onChange={(e) => setMemberAmount(m.id, e.target.value)}
-                    />
-                    <button style={styles.stepBtn} onClick={() => bumpMemberAmount(m.id, 10)}><Plus size={13} /></button>
-                  </div>
+                  {isAdmin ? (
+                    <div style={styles.amountStepper}>
+                      <button style={styles.stepBtn} onClick={() => bumpMemberAmount(m.id, -10)}><Minus size={13} /></button>
+                      <input
+                        style={styles.amountInput}
+                        type="number"
+                        value={thisMonth}
+                        onChange={(e) => setMemberAmount(m.id, e.target.value)}
+                      />
+                      <button style={styles.stepBtn} onClick={() => bumpMemberAmount(m.id, 10)}><Plus size={13} /></button>
+                    </div>
+                  ) : (
+                    <div style={styles.viewOnlyAmount}>{fmt(thisMonth)} ر.ع</div>
+                  )}
                 </div>
               );
             })}
 
-            {addingMember ? (
+            {isAdmin && (addingMember ? (
               <div style={styles.addRow}>
                 <input autoFocus style={styles.input} placeholder="اسم العضو الجديد" value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addMember()} />
                 <button style={styles.smallPrimaryBtn} onClick={addMember}>إضافة</button>
@@ -987,20 +1039,24 @@ export default function WalletDashboard() {
               </div>
             ) : (
               <button style={styles.addMemberBtn} onClick={() => { if (requireAdmin()) setAddingMember(true); }}>
-                {isAdmin ? <Plus size={16} /> : <Lock size={13} />} إضافة شخص إلى المحفظة
+                <Plus size={16} /> إضافة شخص إلى المحفظة
               </button>
-            )}
+            ))}
           </div>
 
           <p style={styles.hint} className="no-print">
-            استخدم السهمين لتصفح أي شهر، وعدّل مبلغ كل شخص لذلك الشهر مباشرة. "الإجمالي منذ البداية" يجمع كل ما دفعه هذا الشخص في كل الشهور المسجّلة. أي مبلغ تضيفه لشخص عليه متأخرات يُخصم تلقائيًا من متأخراته.
+            {isAdmin
+              ? 'استخدم السهمين لتصفح أي شهر، وعدّل مبلغ كل شخص لذلك الشهر مباشرة. "الإجمالي منذ البداية" يجمع كل ما دفعه هذا الشخص في كل الشهور المسجّلة. أي مبلغ تضيفه لشخص عليه متأخرات يُخصم تلقائيًا من متأخراته.'
+              : "وضع المشاهدة فقط: يمكنك متابعة حالة الدفع والمتأخرات، ولا يمكن تعديل أي بيانات إلا من قبل الإدارة."}
           </p>
 
+          {isAdmin && (
           <div style={styles.actionsGrid} className="no-print">
             <button style={{ ...styles.actionBtn, width: "100%" }} onClick={openAddWithdraw}>
-              {isAdmin ? <ArrowRightLeft size={17} /> : <Lock size={15} />} اقتطاع من المحفظة
+              <ArrowRightLeft size={17} /> اقتطاع من المحفظة
             </button>
           </div>
+          )}
 
           <button style={styles.messageBtn} className="no-print" onClick={() => setMessageOpen(true)}>
             <Share2 size={17} /> إعداد رسالة واتساب الشهرية
@@ -1037,7 +1093,7 @@ export default function WalletDashboard() {
                     <div style={styles.arrearsBreakdown}>
                       {x.unpaidThisMonth && <span>متأخر هذا الشهر ({fmt(x.owedThisMonth)} ر.ع)</span>}
                       {x.unpaidThisMonth && x.legacyOwed > 0 && <span> · </span>}
-                      {x.legacyOwed > 0 && <span>متأخرات سابقة ({fmt(x.legacyOwed)} ر.ع)</span>}
+                      {x.legacyOwed > 0 && <span>متأخرات سابقة ({monthsLabel(x.legacyMonths)} — {fmt(x.legacyOwed)} ر.ع)</span>}
                     </div>
                   </div>
                   <div style={styles.arrearsTotalAmount}>-{fmt(x.totalOwed)} ر.ع</div>
@@ -1081,9 +1137,11 @@ export default function WalletDashboard() {
               const share = participants.length ? Math.round((Number(w.amount) / participants.length) * 100) / 100 : 0;
               return (
                 <div key={w.id} style={styles.withdrawRow}>
-                  <button style={styles.deleteBtn} onClick={() => removeWithdrawal(w.id)} aria-label="حذف">
-                    <Trash2 size={15} />
-                  </button>
+                  {isAdmin && (
+                    <button style={styles.deleteBtn} onClick={() => removeWithdrawal(w.id)} aria-label="حذف">
+                      <Trash2 size={15} />
+                    </button>
+                  )}
                   <div style={{ flex: 1 }}>
                     <div style={styles.wReason}>{w.reason}</div>
                     <div style={styles.wDate}>{w.date}</div>
@@ -1093,9 +1151,11 @@ export default function WalletDashboard() {
                   </div>
                   <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 6 }}>
                     <div style={styles.wAmount}>-{fmt(Number(w.amount))} ر.ع</div>
-                    <button style={styles.editWithdrawBtn} onClick={() => openEditWithdraw(w)}>
-                      <Pencil size={11} /> الأعضاء
-                    </button>
+                    {isAdmin && (
+                      <button style={styles.editWithdrawBtn} onClick={() => openEditWithdraw(w)}>
+                        <Pencil size={11} /> الأعضاء
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -1158,6 +1218,7 @@ export default function WalletDashboard() {
             )}
           </div>
 
+          {isAdmin && (
           <div style={styles.card}>
             <h3 style={styles.sectionTitle}>نسخ احتياطي محلي</h3>
             <p style={styles.hint}>نزّل نسخة من بيانات المحفظة كملف، أو استورد نسخة سابقة لمزامنة البيانات بين جهازين.</p>
@@ -1167,7 +1228,9 @@ export default function WalletDashboard() {
             </div>
             <input ref={fileInputRef} type="file" accept="application/json" style={{ display: "none" }} onChange={handleImportFile} />
           </div>
+          )}
 
+          {isAdmin && (
           <div style={styles.card}>
             <h3 style={styles.sectionTitle}><Github size={15} style={{ verticalAlign: "-2px", marginLeft: 4 }} /> مزامنة GitHub (Gist)</h3>
             <p style={styles.hint}>احفظ نسخة من بيانات المحفظة في Gist خاص على GitHub، أو استرجع آخر نسخة محفوظة. لا حاجة لإنشاء مستودع.</p>
@@ -1207,6 +1270,7 @@ export default function WalletDashboard() {
               يُحفظ الـ Token على هذا الجهاز فقط ولا يُرسل لأي جهة عدا GitHub مباشرة من متصفحك.
             </p>
           </div>
+          )}
         </>
       )}
 
@@ -1284,13 +1348,27 @@ export default function WalletDashboard() {
             ) : (
               <>
                 <pre style={styles.messagePreview}>{message}</pre>
-                <button style={styles.editTemplateBtn} onClick={() => { if (requireAdmin()) setEditingTemplate(true); }}>
-                  <Pencil size={13} /> تعديل نص الرسالة
-                </button>
+                {isAdmin && (
+                  <button style={styles.editTemplateBtn} onClick={() => { if (requireAdmin()) setEditingTemplate(true); }}>
+                    <Pencil size={13} /> تعديل نص الرسالة
+                  </button>
+                )}
                 <div style={{ display: "flex", gap: 8 }}>
                   <button style={styles.primaryBtn} onClick={copyMessage}><Copy size={16} /> نسخ الرسالة</button>
-                  <button style={styles.whatsBtn} onClick={shareWhatsapp}><Share2 size={16} /> مشاركة عبر واتساب</button>
+                  <button style={styles.whatsBtn} onClick={shareWhatsapp}><Share2 size={16} /> مشاركة (اختر المستلم)</button>
                 </div>
+
+                <label style={{ ...styles.fieldLabel, marginTop: 12 }}>أو أرسل مباشرة لرقم واتساب محدد</label>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <input
+                    style={{ ...styles.input, flex: 1, direction: "ltr", textAlign: "right" }}
+                    placeholder="مثال: 96891234567"
+                    value={waPhone}
+                    onChange={(e) => setWaPhone(e.target.value)}
+                  />
+                  <button style={styles.smallPrimaryBtn} onClick={shareWhatsappTo}>إرسال</button>
+                </div>
+                <p style={styles.hint}>أدخل الرقم بالصيغة الدولية بدون + أو مسافات (رمز الدولة ثم الرقم مباشرة).</p>
               </>
             )}
           </div>
@@ -1493,6 +1571,7 @@ const styles = {
   arrearsTotalAmount: { fontSize: 14, fontWeight: 800, color: "#B3261E", fontFamily: "'Cairo', sans-serif" },
   payArrearsBtn: { fontSize: 11, border: "1px solid #C9A227", color: "#8A6D1A", background: "#FDF6E3", borderRadius: 999, padding: "2px 9px", fontFamily: "'Tajawal', sans-serif" },
   amountStepper: { display: "flex", alignItems: "center", gap: 4, flexShrink: 0 },
+  viewOnlyAmount: { flexShrink: 0, fontFamily: "'Cairo', sans-serif", fontWeight: 800, fontSize: 13.5, color: "#0B6E4F", background: "#EAF5EF", padding: "6px 12px", borderRadius: 999 },
   stepBtn: { width: 26, height: 26, borderRadius: 7, border: "1px solid #E3DCC9", background: "#FCFAF4", display: "flex", alignItems: "center", justifyContent: "center", color: "#0B6E4F" },
   amountInput: { width: 46, textAlign: "center", padding: "5px 2px", borderRadius: 7, border: "1px solid #E3DCC9", fontFamily: "'Cairo', sans-serif", fontWeight: 700, fontSize: 13 },
   deleteBtn: { width: 30, height: 30, borderRadius: 8, border: "none", background: "#FBE9E7", color: "#B3261E", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 },
