@@ -391,6 +391,9 @@ const STORAGE_KEY = "hoq-wallet-data-v2";
 const ADMIN_DEVICE_KEY = "hoq-wallet-admin-device";
 const GH_CONFIG_KEY = "hoq-wallet-gh-config";
 const LAST_PHONE_KEY = "hoq-wallet-last-phone";
+const ADMIN_AUTH_KEY = "hoq-admin-auth"; // كلمة مرور إدارية مشتركة بين المحفظة والصندوق
+const DEFAULT_ADMIN_HASH = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9"; // admin123
+const BOX_STORAGE_KEY = "hoq-box-data-v1";
 const MONTHS_AR = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
 const MONTHS_SHORT = ["ينا", "فبر", "مار", "أبر", "ماي", "يون", "يول", "أغس", "سبت", "أكت", "نوف", "ديس"];
 const DEFAULT_MESSAGE_TEMPLATE = `سلام عليكم ورحمة الله وبركاته
@@ -464,6 +467,19 @@ const DEFAULT_DATA = {
   }],
   withdrawals: []
 };
+const DEFAULT_BOX_DATA = {
+  title: "صندوق التكافل",
+  members: [{
+    id: "b1",
+    name: "بيت علي سعيد",
+    personCount: 11
+  }, {
+    id: "b2",
+    name: "بيت سعيد احمد",
+    personCount: 8
+  }],
+  entries: []
+};
 function migrateData(parsed) {
   if (parsed && parsed.openingBalance === undefined && parsed.balance !== undefined) {
     const totalPayments = (parsed.members || []).reduce((s, m) => s + Object.values(m.payments || {}).reduce((ss, v) => ss + Number(v || 0), 0), 0);
@@ -483,12 +499,39 @@ function fmt(n) {
 function mKey(year, monthIndex) {
   return `${year}-${monthIndex}`;
 }
+// تنسيق بخانتين عشريتين عند الحاجة (تستخدمه حسابات الصندوق لأن القسمة على عدد الأشخاص قد تنتج كسورًا)
+function fmt2(n) {
+  const rounded = Math.round((Number(n) || 0) * 100) / 100;
+  const sign = rounded < 0 ? "-" : "";
+  const abs = Math.abs(rounded);
+  const str = Number.isInteger(abs) ? abs.toLocaleString("ar-OM") : abs.toLocaleString("ar-OM", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2
+  });
+  return sign + str;
+}
+function escapeHtml(str) {
+  return String(str).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
 async function sha256(text) {
   const enc = new TextEncoder().encode(text);
   const buf = await crypto.subtle.digest("SHA-256", enc);
   return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
 }
-function WalletDashboardApp() {
+function WalletDashboard({
+  isAdmin,
+  setIsAdmin,
+  adminPasswordHash,
+  persistAdminHash,
+  ghToken,
+  setGhToken,
+  ghGistId,
+  setGhGistId,
+  autoBackupEnabled,
+  setAutoBackupEnabled,
+  persistGhConfig,
+  onBack
+}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("home");
@@ -506,7 +549,6 @@ function WalletDashboardApp() {
   const [statsYear, setStatsYear] = useState(null);
   const [editingMemberId, setEditingMemberId] = useState(null);
   const [editingNameValue, setEditingNameValue] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginPass, setLoginPass] = useState("");
   const [loginConfirm, setLoginConfirm] = useState("");
@@ -519,10 +561,7 @@ function WalletDashboardApp() {
   const [oldPass, setOldPass] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newPass2, setNewPass2] = useState("");
-  const [ghToken, setGhToken] = useState("");
-  const [ghGistId, setGhGistId] = useState("");
   const [gistBusy, setGistBusy] = useState(false);
-  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
   const [lastAutoBackupAt, setLastAutoBackupAt] = useState(null);
   const fileInputRef = useRef(null);
   const saveTimer = useRef(null);
@@ -546,19 +585,6 @@ function WalletDashboardApp() {
       } finally {
         setLoading(false);
       }
-      try {
-        const dev = await window.storage.get(ADMIN_DEVICE_KEY, false);
-        if (dev && dev.value === "1") setIsAdmin(true);
-      } catch (e) {}
-      try {
-        const gh = await window.storage.get(GH_CONFIG_KEY, false);
-        if (gh && gh.value) {
-          const parsedGh = JSON.parse(gh.value);
-          setGhToken(parsedGh.token || "");
-          setGhGistId(parsedGh.gistId || "");
-          setAutoBackupEnabled(!!parsedGh.autoBackup);
-        }
-      } catch (e) {}
       try {
         const lp = await window.storage.get(LAST_PHONE_KEY, false);
         if (lp && lp.value) setWaPhone(lp.value);
@@ -594,15 +620,6 @@ function WalletDashboardApp() {
     }
     return true;
   };
-  async function persistGhConfig(token, gistId, autoBackup = autoBackupEnabled) {
-    try {
-      await window.storage.set(GH_CONFIG_KEY, JSON.stringify({
-        token,
-        gistId,
-        autoBackup
-      }), false);
-    } catch (e) {}
-  }
   async function persistLastPhone(phone) {
     try {
       await window.storage.set(LAST_PHONE_KEY, phone, false);
@@ -610,7 +627,7 @@ function WalletDashboardApp() {
   }
   async function handleLogin() {
     setLoginError("");
-    if (!data.adminPasswordHash) {
+    if (!adminPasswordHash) {
       if (!loginPass || loginPass.length < 4) {
         setLoginError("كلمة المرور يجب أن تكون 4 أحرف/أرقام على الأقل");
         return;
@@ -620,10 +637,7 @@ function WalletDashboardApp() {
         return;
       }
       const hash = await sha256(loginPass);
-      update(prev => ({
-        ...prev,
-        adminPasswordHash: hash
-      }));
+      await persistAdminHash(hash);
       setIsAdmin(true);
       if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
       setLoginOpen(false);
@@ -633,7 +647,7 @@ function WalletDashboardApp() {
       return;
     }
     const hash = await sha256(loginPass);
-    if (hash === data.adminPasswordHash) {
+    if (hash === adminPasswordHash) {
       setIsAdmin(true);
       if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
       setLoginOpen(false);
@@ -651,10 +665,7 @@ function WalletDashboardApp() {
     flashToast("تم تسجيل الخروج");
   }
   async function resetAdminPassword() {
-    update(prev => ({
-      ...prev,
-      adminPasswordHash: null
-    }));
+    await persistAdminHash(null);
     setIsAdmin(false);
     try {
       await window.storage.delete(ADMIN_DEVICE_KEY, false);
@@ -667,7 +678,7 @@ function WalletDashboardApp() {
   }
   async function handleChangePassword() {
     const oldHash = await sha256(oldPass);
-    if (oldHash !== data.adminPasswordHash) {
+    if (oldHash !== adminPasswordHash) {
       flashToast("كلمة المرور الحالية غير صحيحة");
       return;
     }
@@ -680,10 +691,7 @@ function WalletDashboardApp() {
       return;
     }
     const hash = await sha256(newPass);
-    update(prev => ({
-      ...prev,
-      adminPasswordHash: hash
-    }));
+    await persistAdminHash(hash);
     setChangePassOpen(false);
     setOldPass("");
     setNewPass("");
@@ -1321,7 +1329,10 @@ function WalletDashboardApp() {
     className: "no-print"
   }, /*#__PURE__*/React.createElement("div", {
     style: styles.adminBadgeRow
-  }, isAdmin ? /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement("button", {
+    style: styles.backHomeBtn,
+    onClick: onBack
+  }, "🏠 الرئيسية"), isAdmin ? /*#__PURE__*/React.createElement("span", {
     style: styles.adminBadgeOn
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "Check",
@@ -2137,7 +2148,7 @@ function WalletDashboardApp() {
     style: styles.modalHeader
   }, /*#__PURE__*/React.createElement("h3", {
     style: styles.modalTitle
-  }, forgotPassConfirm ? "إعادة تعيين كلمة المرور" : data.adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"), /*#__PURE__*/React.createElement("button", {
+  }, forgotPassConfirm ? "إعادة تعيين كلمة المرور" : adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"), /*#__PURE__*/React.createElement("button", {
     style: styles.iconBtn,
     onClick: () => {
       setLoginOpen(false);
@@ -2160,7 +2171,7 @@ function WalletDashboardApp() {
   }, "تأكيد إعادة التعيين"), /*#__PURE__*/React.createElement("button", {
     style: styles.smallGhostBtn,
     onClick: () => setForgotPassConfirm(false)
-  }, "تراجع"))) : /*#__PURE__*/React.createElement(React.Fragment, null, !data.adminPasswordHash && /*#__PURE__*/React.createElement("p", {
+  }, "تراجع"))) : /*#__PURE__*/React.createElement(React.Fragment, null, !adminPasswordHash && /*#__PURE__*/React.createElement("p", {
     style: styles.hint
   }, "لا توجد كلمة مرور إدارة بعد. أنشئ واحدة الآن لحماية التعديل على المحفظة."), /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
@@ -2170,7 +2181,7 @@ function WalletDashboardApp() {
     value: loginPass,
     onChange: e => setLoginPass(e.target.value),
     onKeyDown: e => e.key === "Enter" && handleLogin()
-  }), !data.adminPasswordHash && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
+  }), !adminPasswordHash && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
     style: styles.fieldLabel
   }, "تأكيد كلمة المرور"), /*#__PURE__*/React.createElement("input", {
     type: "password",
@@ -2191,7 +2202,7 @@ function WalletDashboardApp() {
   }, /*#__PURE__*/React.createElement(Icon, {
     name: "LogIn",
     size: 16
-  }), " ", data.adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"), data.adminPasswordHash && /*#__PURE__*/React.createElement("button", {
+  }), " ", adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"), adminPasswordHash && /*#__PURE__*/React.createElement("button", {
     style: styles.forgotLink,
     onClick: () => setForgotPassConfirm(true)
   }, "نسيت كلمة المرور؟")))), changePassOpen && /*#__PURE__*/React.createElement("div", {
@@ -2235,6 +2246,1145 @@ function WalletDashboardApp() {
     style: styles.primaryBtn,
     onClick: handleChangePassword
   }, "حفظ كلمة المرور الجديدة"))));
+}
+
+/* =========================================================================
+   الصندوق: أداة حساب وتوزيع مبلغ على "بيوت" (أعضاء) حسب عدد الأشخاص في كل بيت.
+   لا يتتبع دفعًا ولا رصيدًا فعليًا — فقط يحسب نصيب كل بيت من كل مبلغ يُدخله الإداري.
+   ========================================================================= */
+function BoxDashboard({
+  isAdmin,
+  setIsAdmin,
+  adminPasswordHash,
+  persistAdminHash,
+  ghToken,
+  setGhToken,
+  ghGistId,
+  setGhGistId,
+  autoBackupEnabled,
+  setAutoBackupEnabled,
+  persistGhConfig,
+  onBack
+}) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState("members");
+  const [toast, setToast] = useState("");
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginPass, setLoginPass] = useState("");
+  const [loginConfirm, setLoginConfirm] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [forgotPassConfirm, setForgotPassConfirm] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(true);
+  const [changePassOpen, setChangePassOpen] = useState(false);
+  const [oldPass, setOldPass] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [newPass2, setNewPass2] = useState("");
+  const [addingMember, setAddingMember] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newCount, setNewCount] = useState("");
+  const [editingMemberId, setEditingMemberId] = useState(null);
+  const [editingNameValue, setEditingNameValue] = useState("");
+  const [editingCountValue, setEditingCountValue] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [entryAmount, setEntryAmount] = useState("");
+  const [entryDate, setEntryDate] = useState("");
+  const [entryReason, setEntryReason] = useState("");
+  const [expandedEntryId, setExpandedEntryId] = useState(null);
+  const [gistBusy, setGistBusy] = useState(false);
+  const [lastAutoBackupAt, setLastAutoBackupAt] = useState(null);
+  const saveTimer = useRef(null);
+  const autoBackupTimer = useRef(null);
+  const skipNextAutoBackup = useRef(true);
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await window.storage.get(BOX_STORAGE_KEY, false);
+        if (res && res.value) {
+          setData(JSON.parse(res.value));
+        } else {
+          setData(DEFAULT_BOX_DATA);
+        }
+      } catch (e) {
+        setData(DEFAULT_BOX_DATA);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+  const persist = useCallback(next => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(async () => {
+      try {
+        await window.storage.set(BOX_STORAGE_KEY, JSON.stringify(next), false);
+      } catch (e) {
+        console.error("فشل الحفظ", e);
+      }
+    }, 300);
+  }, []);
+  const update = fn => {
+    setData(prev => {
+      const next = typeof fn === "function" ? fn(prev) : fn;
+      persist(next);
+      return next;
+    });
+  };
+  const flashToast = (msg, duration = 2200) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), duration);
+  };
+  const requireAdmin = () => {
+    if (!isAdmin) {
+      flashToast("سجّل دخول الإدارة أولاً للتعديل");
+      setLoginOpen(true);
+      return false;
+    }
+    return true;
+  };
+  async function handleLogin() {
+    setLoginError("");
+    if (!adminPasswordHash) {
+      if (!loginPass || loginPass.length < 4) {
+        setLoginError("كلمة المرور يجب أن تكون 4 أحرف/أرقام على الأقل");
+        return;
+      }
+      if (loginPass !== loginConfirm) {
+        setLoginError("كلمتا المرور غير متطابقتين");
+        return;
+      }
+      const hash = await sha256(loginPass);
+      await persistAdminHash(hash);
+      setIsAdmin(true);
+      if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
+      setLoginOpen(false);
+      setLoginPass("");
+      setLoginConfirm("");
+      flashToast("تم إنشاء كلمة مرور الإدارة وتسجيل الدخول");
+      return;
+    }
+    const hash = await sha256(loginPass);
+    if (hash === adminPasswordHash) {
+      setIsAdmin(true);
+      if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
+      setLoginOpen(false);
+      setLoginPass("");
+      flashToast("تم تسجيل دخول الإدارة");
+    } else {
+      setLoginError("كلمة المرور غير صحيحة");
+    }
+  }
+  async function handleLogout() {
+    setIsAdmin(false);
+    try {
+      await window.storage.delete(ADMIN_DEVICE_KEY, false);
+    } catch (e) {}
+    flashToast("تم تسجيل الخروج");
+  }
+  async function resetAdminPassword() {
+    await persistAdminHash(null);
+    setIsAdmin(false);
+    try {
+      await window.storage.delete(ADMIN_DEVICE_KEY, false);
+    } catch (e) {}
+    setForgotPassConfirm(false);
+    setLoginPass("");
+    setLoginConfirm("");
+    setLoginError("");
+    flashToast("تمت إزالة كلمة المرور الحالية، أنشئ كلمة مرور جديدة الآن");
+  }
+  async function handleChangePassword() {
+    const oldHash = await sha256(oldPass);
+    if (oldHash !== adminPasswordHash) {
+      flashToast("كلمة المرور الحالية غير صحيحة");
+      return;
+    }
+    if (!newPass || newPass.length < 4) {
+      flashToast("كلمة المرور الجديدة قصيرة جدًا");
+      return;
+    }
+    if (newPass !== newPass2) {
+      flashToast("كلمتا المرور الجديدتان غير متطابقتين");
+      return;
+    }
+    const hash = await sha256(newPass);
+    await persistAdminHash(hash);
+    setChangePassOpen(false);
+    setOldPass("");
+    setNewPass("");
+    setNewPass2("");
+    flashToast("تم تغيير كلمة مرور الإدارة");
+  }
+  function addMember() {
+    if (!requireAdmin()) return;
+    if (!newName.trim()) {
+      flashToast("أدخل اسم البيت/العضو");
+      return;
+    }
+    const count = Number(newCount);
+    if (!count || count <= 0) {
+      flashToast("أدخل عدد الأشخاص");
+      return;
+    }
+    update(prev => ({
+      ...prev,
+      members: [...prev.members, {
+        id: uid(),
+        name: newName.trim(),
+        personCount: count
+      }]
+    }));
+    setNewName("");
+    setNewCount("");
+    setAddingMember(false);
+    flashToast("تمت إضافة العضو");
+  }
+  function removeMember(id) {
+    if (!requireAdmin()) return;
+    update(prev => ({
+      ...prev,
+      members: prev.members.filter(m => m.id !== id)
+    }));
+  }
+  function startEditMember(m) {
+    if (!requireAdmin()) return;
+    setEditingMemberId(m.id);
+    setEditingNameValue(m.name);
+    setEditingCountValue(String(m.personCount));
+  }
+  function saveEditMember() {
+    if (!requireAdmin()) return;
+    const count = Number(editingCountValue);
+    update(prev => ({
+      ...prev,
+      members: prev.members.map(m => m.id === editingMemberId ? {
+        ...m,
+        name: editingNameValue.trim() || m.name,
+        personCount: count > 0 ? count : m.personCount
+      } : m)
+    }));
+    setEditingMemberId(null);
+  }
+  function addEntry() {
+    if (!requireAdmin()) return;
+    const amt = Number(entryAmount);
+    if (!amt || amt <= 0) {
+      flashToast("أدخل مبلغًا صحيحًا");
+      return;
+    }
+    if (!entryDate) {
+      flashToast("أدخل التاريخ");
+      return;
+    }
+    const totalPersons = data.members.reduce((s, m) => s + Number(m.personCount || 0), 0);
+    if (totalPersons <= 0) {
+      flashToast("أضف الأعضاء (البيوت) وعدد الأشخاص أولاً");
+      return;
+    }
+    const perPerson = amt / totalPersons;
+    const breakdown = data.members.map(m => ({
+      memberId: m.id,
+      name: m.name,
+      personCount: Number(m.personCount || 0),
+      share: perPerson * Number(m.personCount || 0)
+    }));
+    const entry = {
+      id: uid(),
+      date: entryDate,
+      amount: amt,
+      reason: entryReason || "",
+      totalPersons,
+      perPerson,
+      breakdown
+    };
+    update(prev => ({
+      ...prev,
+      entries: [...prev.entries, entry]
+    }));
+    setEntryAmount("");
+    setEntryDate("");
+    setEntryReason("");
+    flashToast("تمت إضافة التوزيع");
+  }
+  function removeEntry(id) {
+    if (!requireAdmin()) return;
+    update(prev => ({
+      ...prev,
+      entries: prev.entries.filter(e => e.id !== id)
+    }));
+  }
+
+  // الوظيفة الأساسية للحفظ في Gist (ملف منفصل داخل نفس الـ Gist المستخدم للمحفظة)
+  async function pushToGist(dataToSave, {
+    silent = false
+  } = {}) {
+    if (!ghToken.trim()) {
+      if (!silent) flashToast("أدخل GitHub Token أولاً");
+      return false;
+    }
+    try {
+      const body = {
+        description: `نسخة احتياطية صندوق - ${dataToSave.title} - ${new Date().toLocaleDateString("ar-OM")}`,
+        public: false,
+        files: {
+          "box-data.json": {
+            content: JSON.stringify(dataToSave, null, 2)
+          }
+        }
+      };
+      if (!ghGistId.trim()) {
+        if (!silent) flashToast("احفظ المحفظة أولًا في GitHub لإنشاء الـ Gist، ثم جرّب هنا");
+        return false;
+      }
+      const res = await fetch(`https://api.github.com/gists/${ghGistId.trim()}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `token ${ghToken.trim()}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body)
+      });
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const errJson = await res.json();
+          detail = errJson.message || "";
+        } catch (_) {}
+        throw new Error(`HTTP ${res.status}${detail ? " - " + detail : ""}`);
+      }
+      if (silent) {
+        setLastAutoBackupAt(new Date());
+        flashToast("✅ تم الحفظ الاحتياطي التلقائي للصندوق في GitHub");
+      } else {
+        flashToast("تم حفظ نسخة بيانات الصندوق في GitHub Gist");
+      }
+      return true;
+    } catch (e) {
+      if (!silent) flashToast("خطأ: " + (e.message || "تعذر الحفظ في GitHub"), 6000);
+      return false;
+    }
+  }
+  async function saveToGist() {
+    if (!requireAdmin()) return;
+    setGistBusy(true);
+    try {
+      await pushToGist(data, {
+        silent: false
+      });
+    } finally {
+      setGistBusy(false);
+    }
+  }
+  async function restoreFromGist() {
+    if (!requireAdmin()) return;
+    if (!ghToken.trim() || !ghGistId.trim()) {
+      flashToast("أدخل GitHub Token و Gist ID أولاً");
+      return;
+    }
+    setGistBusy(true);
+    try {
+      const res = await fetch(`https://api.github.com/gists/${ghGistId.trim()}`, {
+        headers: {
+          Authorization: `token ${ghToken.trim()}`,
+          Accept: "application/vnd.github+json"
+        }
+      });
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const errJson = await res.json();
+          detail = errJson.message || "";
+        } catch (_) {}
+        throw new Error(`HTTP ${res.status}${detail ? " - " + detail : ""}`);
+      }
+      const json = await res.json();
+      const file = json.files?.["box-data.json"];
+      if (!file) throw new Error("لا يوجد ملف box-data.json داخل هذا الـ Gist بعد — احفظ نسخة من هنا أولًا");
+      const parsed = JSON.parse(file.content);
+      if (!parsed.members) throw new Error("محتوى الملف غير صالح");
+      update(() => parsed);
+      flashToast("تم استرجاع بيانات الصندوق من GitHub بنجاح");
+    } catch (e) {
+      flashToast("خطأ: " + (e.message || "تعذر الاسترجاع من GitHub"), 6000);
+    } finally {
+      setGistBusy(false);
+    }
+  }
+  useEffect(() => {
+    if (loading) return;
+    if (skipNextAutoBackup.current) {
+      skipNextAutoBackup.current = false;
+      return;
+    }
+    if (!isAdmin || !autoBackupEnabled || !ghToken.trim() || !ghGistId.trim()) return;
+    if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    autoBackupTimer.current = setTimeout(() => {
+      pushToGist(data, {
+        silent: true
+      });
+    }, 10000);
+    return () => {
+      if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, isAdmin, autoBackupEnabled]);
+  if (loading || !data) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: styles.loadingWrap
+    }, /*#__PURE__*/React.createElement(FontImport, null), /*#__PURE__*/React.createElement("div", {
+      style: styles.loadingSeal
+    }), /*#__PURE__*/React.createElement("p", {
+      style: {
+        fontFamily: "Tajawal, sans-serif",
+        color: "#6b7d73"
+      }
+    }, "جارِ فتح الصندوق…"));
+  }
+  const totalPersons = data.members.reduce((s, m) => s + Number(m.personCount || 0), 0);
+  const grandTotalAllEntries = data.entries.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const sortedEntries = [...data.entries].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+  // إجمالي نصيب كل بيت عبر كل التوزيعات المسجّلة (بالاعتماد على اللقطة المحفوظة وقت كل توزيع)
+  const memberTotalsMap = {};
+  data.entries.forEach(e => {
+    (e.breakdown || []).forEach(b => {
+      if (!memberTotalsMap[b.memberId]) memberTotalsMap[b.memberId] = {
+        memberId: b.memberId,
+        name: b.name,
+        total: 0
+      };
+      memberTotalsMap[b.memberId].total += b.share;
+    });
+  });
+  const memberTotalsList = Object.values(memberTotalsMap).sort((a, b) => b.total - a.total);
+  function printBoxStats() {
+    const rows = memberTotalsList.map(x => `<tr><td class="name">${escapeHtml(x.name)}</td><td>${fmt2(x.total)} ر.ع</td></tr>`).join("");
+    const entriesRows = sortedEntries.map(e => `<tr><td>${e.date}</td><td>${escapeHtml(e.reason || "—")}</td><td>${fmt2(e.amount)} ر.ع</td><td>${e.totalPersons}</td></tr>`).join("");
+    const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>إحصائيات ${escapeHtml(data.title)}</title>
+<style>
+  body{font-family:Tahoma,Arial,sans-serif;padding:24px;color:#1B2A22;}
+  h2{margin:0 0 4px;font-size:18px;}
+  table{border-collapse:collapse;width:100%;margin-top:14px;font-size:12px;}
+  th,td{border:1px solid #999;padding:6px 5px;text-align:center;}
+  td.name{text-align:right;font-weight:600;}
+  thead th{background:#eee;}
+  .toolbar{display:flex;gap:10px;margin-bottom:16px;}
+  .toolbar button{font-family:Tahoma,Arial,sans-serif;font-size:14px;padding:9px 18px;border-radius:8px;border:none;cursor:pointer;font-weight:700;}
+  .btn-print{background:#0B6E4F;color:#fff;}
+  .btn-close{background:#eee;color:#333;}
+  @media print{.toolbar{display:none;}}
+  .letterhead{display:flex;align-items:center;gap:12px;border-bottom:2px solid #0B6E4F;padding-bottom:12px;margin-bottom:12px;}
+  .logo{width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#12946b,#084A36);display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;box-shadow:0 2px 6px rgba(0,0,0,0.25) inset;}
+  .balance-box{background:#0B6E4F;color:#fff;border-radius:10px;padding:10px 16px;margin:14px 0;display:inline-block;font-weight:800;font-size:15px;}
+  h3.section{font-size:14px;margin:22px 0 8px;color:#0B6E4F;}
+</style></head><body>
+<div class="toolbar">
+  <button class="btn-print" onclick="window.print()">🖨️ طباعة</button>
+  <button class="btn-close" onclick="window.close()">✕ إغلاق</button>
+</div>
+<div class="letterhead">
+  <div class="logo">📦</div>
+  <div><h2>${escapeHtml(data.title)}</h2></div>
+</div>
+<div class="balance-box">إجمالي كل التوزيعات: ${fmt2(grandTotalAllEntries)} ر.ع</div>
+<h3 class="section">إجمالي نصيب كل بيت (تراكمي)</h3>
+<table><thead><tr><th>الاسم</th><th>الإجمالي المستحق</th></tr></thead><tbody>${rows}</tbody></table>
+<h3 class="section">سجل التوزيعات</h3>
+<table><thead><tr><th>التاريخ</th><th>السبب</th><th>المبلغ</th><th>عدد الأشخاص</th></tr></thead><tbody>${entriesRows}</tbody></table>
+</body></html>`;
+    const win = window.open("", "_blank");
+    if (!win) {
+      flashToast("يرجى السماح بالنوافذ المنبثقة لهذا الموقع");
+      return;
+    }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+  }
+  return /*#__PURE__*/React.createElement("div", {
+    dir: "rtl",
+    lang: "ar",
+    style: styles.app
+  }, /*#__PURE__*/React.createElement(FontImport, null), toast && /*#__PURE__*/React.createElement("div", {
+    style: styles.toast
+  }, toast), /*#__PURE__*/React.createElement("div", {
+    style: styles.headerCard,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.adminBadgeRow
+  }, /*#__PURE__*/React.createElement("button", {
+    style: styles.backHomeBtn,
+    onClick: onBack
+  }, "🏠 الرئيسية"), isAdmin ? /*#__PURE__*/React.createElement("span", {
+    style: styles.adminBadgeOn
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Check",
+    size: 12
+  }), " وضع الإدارة") : /*#__PURE__*/React.createElement("button", {
+    style: styles.adminBadgeOff,
+    onClick: () => setLoginOpen(true)
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Lock",
+    size: 12
+  }), " دخول الإدارة")), /*#__PURE__*/React.createElement("div", {
+    style: styles.sealWrap
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.seal
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.sealInner
+  }, /*#__PURE__*/React.createElement("span", {
+    style: styles.sealLabel
+  }, "إجمالي كل التوزيعات"), /*#__PURE__*/React.createElement("span", {
+    style: styles.sealAmount
+  }, fmt2(grandTotalAllEntries)), /*#__PURE__*/React.createElement("span", {
+    style: styles.sealCurrency
+  }, "ريال عُماني")))), /*#__PURE__*/React.createElement("div", {
+    style: styles.headerInfo
+  }, editingTitle && isAdmin ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      alignItems: "center"
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    autoFocus: true,
+    style: styles.input,
+    value: data.title,
+    onChange: e => update(p => ({
+      ...p,
+      title: e.target.value
+    })),
+    onKeyDown: e => e.key === "Enter" && setEditingTitle(false)
+  }), /*#__PURE__*/React.createElement("button", {
+    style: styles.smallPrimaryBtn,
+    onClick: () => setEditingTitle(false)
+  }, "تم")) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("h1", {
+    style: styles.accName
+  }, data.title), /*#__PURE__*/React.createElement("p", {
+    style: styles.accNumber
+  }, data.members.length, " بيت · ", totalPersons, " شخص"), isAdmin && /*#__PURE__*/React.createElement("button", {
+    style: styles.editLink,
+    onClick: () => setEditingTitle(true)
+  }, "تعديل اسم الصندوق")))), /*#__PURE__*/React.createElement("div", {
+    style: styles.tabs,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.tabBtn,
+      ...(tab === "members" ? styles.tabBtnActive : {})
+    },
+    onClick: () => setTab("members")
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Users",
+    size: 16
+  }), " الأعضاء"), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.tabBtn,
+      ...(tab === "entries" ? styles.tabBtnActive : {})
+    },
+    onClick: () => setTab("entries")
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "ArrowRightLeft",
+    size: 16
+  }), " التوزيعات"), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.tabBtn,
+      ...(tab === "stats" ? styles.tabBtnActive : {})
+    },
+    onClick: () => setTab("stats")
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "ScrollText",
+    size: 16
+  }), " الإحصائيات"), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.tabBtn,
+      ...(tab === "settings" ? styles.tabBtnActive : {})
+    },
+    onClick: () => setTab("settings")
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Settings",
+    size: 16
+  }), " الإعدادات")), tab === "members" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
+    style: styles.hint,
+    className: "no-print"
+  }, "كل عضو هنا يمثّل بيتًا، وعدد الأشخاص فيه يحدّد نصيبه من أي مبلغ يُوزَّع لاحقًا في تبويب \"التوزيعات\"."), /*#__PURE__*/React.createElement("div", {
+    style: styles.card,
+    className: "no-print"
+  }, data.members.map(m => /*#__PURE__*/React.createElement("div", {
+    key: m.id,
+    style: styles.memberRow
+  }, isAdmin && /*#__PURE__*/React.createElement("button", {
+    style: styles.deleteBtn,
+    onClick: () => removeMember(m.id),
+    "aria-label": "حذف"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Trash2",
+    size: 15
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      minWidth: 0
+    }
+  }, isAdmin && editingMemberId === m.id ? /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      alignItems: "center"
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    autoFocus: true,
+    style: {
+      ...styles.nameEditInput,
+      flex: 1
+    },
+    value: editingNameValue,
+    onChange: e => setEditingNameValue(e.target.value)
+  }), /*#__PURE__*/React.createElement("input", {
+    style: {
+      ...styles.nameEditInput,
+      width: 60
+    },
+    type: "number",
+    value: editingCountValue,
+    onChange: e => setEditingCountValue(e.target.value)
+  }), /*#__PURE__*/React.createElement("button", {
+    style: styles.confirmNameBtn,
+    onClick: saveEditMember,
+    "aria-label": "حفظ"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Check",
+    size: 14
+  }))) : /*#__PURE__*/React.createElement("div", {
+    style: styles.memberNameRow
+  }, /*#__PURE__*/React.createElement("span", {
+    style: styles.memberName
+  }, m.name), isAdmin && /*#__PURE__*/React.createElement("button", {
+    style: styles.editNameBtn,
+    onClick: () => startEditMember(m),
+    "aria-label": "تعديل"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Pencil",
+    size: 12
+  }))), /*#__PURE__*/React.createElement("div", {
+    style: styles.memberTotal
+  }, "عدد الأشخاص: ", m.personCount)), /*#__PURE__*/React.createElement("div", {
+    style: styles.viewOnlyAmount
+  }, fmt2(memberTotalsMap[m.id]?.total || 0), " ر.ع"))), isAdmin && (addingMember ? /*#__PURE__*/React.createElement("div", {
+    style: styles.addRow
+  }, /*#__PURE__*/React.createElement("input", {
+    autoFocus: true,
+    style: styles.input,
+    placeholder: "اسم البيت/العضو",
+    value: newName,
+    onChange: e => setNewName(e.target.value)
+  }), /*#__PURE__*/React.createElement("input", {
+    style: {
+      ...styles.input,
+      width: 90
+    },
+    type: "number",
+    placeholder: "عدد الأشخاص",
+    value: newCount,
+    onChange: e => setNewCount(e.target.value)
+  }), /*#__PURE__*/React.createElement("button", {
+    style: styles.smallPrimaryBtn,
+    onClick: addMember
+  }, "إضافة"), /*#__PURE__*/React.createElement("button", {
+    style: styles.smallGhostBtn,
+    onClick: () => {
+      setAddingMember(false);
+      setNewName("");
+      setNewCount("");
+    }
+  }, "إلغاء")) : /*#__PURE__*/React.createElement("button", {
+    style: styles.addMemberBtn,
+    onClick: () => {
+      if (requireAdmin()) setAddingMember(true);
+    }
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Plus",
+    size: 16
+  }), " إضافة عضو جديد")))), tab === "entries" && /*#__PURE__*/React.createElement(React.Fragment, null, isAdmin && /*#__PURE__*/React.createElement("div", {
+    style: styles.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, "توزيع مبلغ جديد"), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "التاريخ"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    style: styles.input,
+    value: entryDate,
+    onChange: e => setEntryDate(e.target.value)
+  }), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "السبب (اختياري)"), /*#__PURE__*/React.createElement("input", {
+    style: styles.input,
+    placeholder: "مثال: عزاء / مناسبة",
+    value: entryReason,
+    onChange: e => setEntryReason(e.target.value)
+  }), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "المبلغ الإجمالي (ر.ع)"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    style: styles.input,
+    placeholder: "0",
+    value: entryAmount,
+    onChange: e => setEntryAmount(e.target.value)
+  }), /*#__PURE__*/React.createElement("button", {
+    style: {
+      ...styles.smallPrimaryBtn,
+      width: "100%",
+      marginTop: 8,
+      justifyContent: "center"
+    },
+    onClick: addEntry
+  }, "توزيع المبلغ على الأعضاء")), /*#__PURE__*/React.createElement("div", {
+    style: styles.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, "سجل التوزيعات"), sortedEntries.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...styles.hint,
+      textAlign: "center",
+      padding: "20px 0"
+    }
+  }, "لا توجد توزيعات مسجلة بعد"), sortedEntries.map(e => /*#__PURE__*/React.createElement("div", {
+    key: e.id,
+    style: styles.withdrawRow
+  }, isAdmin && /*#__PURE__*/React.createElement("button", {
+    style: styles.deleteBtn,
+    onClick: () => removeEntry(e.id),
+    "aria-label": "حذف"
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Trash2",
+    size: 15
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      cursor: "pointer"
+    },
+    onClick: () => setExpandedEntryId(expandedEntryId === e.id ? null : e.id)
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.wReason
+  }, e.reason || "توزيع بدون سبب محدد"), /*#__PURE__*/React.createElement("div", {
+    style: styles.wDate
+  }, e.date), /*#__PURE__*/React.createElement("div", {
+    style: styles.wShare
+  }, e.totalPersons, " شخص · نصيب كل شخص ", fmt2(e.perPerson), " ر.ع"), expandedEntryId === e.id && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 8
+    }
+  }, e.breakdown.map(b => /*#__PURE__*/React.createElement("div", {
+    key: b.memberId,
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      fontSize: 12.5,
+      padding: "3px 0",
+      borderTop: "1px dashed #E3DCC9"
+    }
+  }, /*#__PURE__*/React.createElement("span", null, b.name, " (", b.personCount, ")"), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontWeight: 700
+    }
+  }, fmt2(b.share), " ر.ع"))))), /*#__PURE__*/React.createElement("div", {
+    style: styles.wAmount
+  }, fmt2(Number(e.amount)), " ر.ع"))))), tab === "stats" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: styles.summaryRow,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.summaryChip
+  }, /*#__PURE__*/React.createElement("span", {
+    style: styles.summaryNum
+  }, data.entries.length), /*#__PURE__*/React.createElement("span", {
+    style: styles.summaryLbl
+  }, "عملية توزيع")), /*#__PURE__*/React.createElement("div", {
+    style: styles.summaryChip
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      ...styles.summaryNum,
+      color: "#0B6E4F"
+    }
+  }, fmt2(grandTotalAllEntries)), /*#__PURE__*/React.createElement("span", {
+    style: styles.summaryLbl
+  }, "إجمالي الموزَّع"))), /*#__PURE__*/React.createElement("div", {
+    style: styles.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      justifyContent: "space-between",
+      alignItems: "center"
+    }
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, "إجمالي نصيب كل بيت (تراكمي)"), memberTotalsList.length > 0 && /*#__PURE__*/React.createElement("button", {
+    style: styles.printBtn,
+    onClick: printBoxStats
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Printer",
+    size: 15
+  }), " طباعة PDF")), memberTotalsList.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...styles.hint,
+      textAlign: "center",
+      padding: "16px 0"
+    }
+  }, "لا توجد بيانات بعد") : memberTotalsList.map(x => /*#__PURE__*/React.createElement("div", {
+    key: x.memberId,
+    style: styles.arrearsListRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.memberName
+  }, x.name)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: 800,
+      color: "#0B6E4F"
+    }
+  }, fmt2(x.total), " ر.ع"))))), tab === "settings" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: styles.card
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, "تسجيل دخول الإدارة"), isAdmin ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
+    style: styles.hint
+  }, "أنت مسجّل دخول كمسؤول، ويمكنك التعديل على بيانات الصندوق (مشترك مع المحفظة)."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: styles.smallGhostBtn,
+    onClick: () => setChangePassOpen(true)
+  }, "تغيير كلمة المرور"), /*#__PURE__*/React.createElement("button", {
+    style: styles.logoutBtn,
+    onClick: handleLogout
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "LogOut",
+    size: 14
+  }), " تسجيل الخروج"))) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
+    style: styles.hint
+  }, "الوضع الحالي: عرض فقط. سجّل دخول الإدارة (نفس حساب المحفظة) لتتمكن من التعديل."), /*#__PURE__*/React.createElement("button", {
+    style: styles.primaryBtn,
+    onClick: () => setLoginOpen(true)
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "LogIn",
+    size: 16
+  }), " تسجيل الدخول"))), isAdmin && /*#__PURE__*/React.createElement("div", {
+    style: styles.card
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "Github",
+    size: 15,
+    style: {
+      verticalAlign: "-2px",
+      marginLeft: 4
+    }
+  }), " مزامنة GitHub (نفس Gist المحفظة)"), /*#__PURE__*/React.createElement("p", {
+    style: styles.hint
+  }, "يُحفظ هنا ملف \"box-data.json\" داخل نفس الـ Gist المستخدم للمحفظة. احفظ نسخة المحفظة أولًا مرة واحدة لإنشاء الـ Gist إذا لم يكن موجودًا."), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "GitHub Token"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    style: styles.input,
+    placeholder: "ghp_....",
+    value: ghToken,
+    onChange: e => {
+      setGhToken(e.target.value);
+      persistGhConfig(e.target.value, ghGistId);
+    }
+  }), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "Gist ID"), /*#__PURE__*/React.createElement("input", {
+    style: styles.input,
+    placeholder: "نفس Gist ID المستخدم في المحفظة",
+    value: ghGistId,
+    onChange: e => {
+      setGhGistId(e.target.value);
+      persistGhConfig(ghToken, e.target.value);
+    }
+  }), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      marginTop: 10
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: styles.backupBtn,
+    disabled: gistBusy,
+    onClick: saveToGist
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "UploadCloud",
+    size: 15
+  }), " ", gistBusy ? "جارٍ الحفظ…" : "حفظ نسخة في GitHub"), /*#__PURE__*/React.createElement("button", {
+    style: styles.backupBtnAlt,
+    disabled: gistBusy,
+    onClick: restoreFromGist
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "DownloadCloud",
+    size: 15
+  }), " ", gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub")), /*#__PURE__*/React.createElement("label", {
+    style: styles.autoBackupRow
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: autoBackupEnabled,
+    onChange: e => {
+      setAutoBackupEnabled(e.target.checked);
+      persistGhConfig(ghToken, ghGistId, e.target.checked);
+    }
+  }), /*#__PURE__*/React.createElement("span", null, "نسخ احتياطي تلقائي عند كل تعديل (إعداد مشترك مع المحفظة)")), autoBackupEnabled && lastAutoBackupAt && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...styles.hint,
+      marginTop: 4,
+      color: "#0B6E4F"
+    }
+  }, "آخر نسخة تلقائية: ", lastAutoBackupAt.toLocaleString("ar-OM")))), loginOpen && /*#__PURE__*/React.createElement("div", {
+    style: styles.overlay,
+    onClick: () => {
+      setLoginOpen(false);
+      setForgotPassConfirm(false);
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modal,
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalHeader
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.modalTitle
+  }, forgotPassConfirm ? "إعادة تعيين كلمة المرور" : adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtn,
+    onClick: () => {
+      setLoginOpen(false);
+      setForgotPassConfirm(false);
+    }
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "X",
+    size: 18
+  }))), forgotPassConfirm ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
+    style: styles.hint
+  }, "سيتم حذف كلمة المرور الحالية بالكامل (المشتركة مع المحفظة)، وستحتاج لإنشاء كلمة مرور جديدة فورًا."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      marginTop: 6
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    style: styles.logoutBtn,
+    onClick: resetAdminPassword
+  }, "تأكيد إعادة التعيين"), /*#__PURE__*/React.createElement("button", {
+    style: styles.smallGhostBtn,
+    onClick: () => setForgotPassConfirm(false)
+  }, "تراجع"))) : /*#__PURE__*/React.createElement(React.Fragment, null, !adminPasswordHash && /*#__PURE__*/React.createElement("p", {
+    style: styles.hint
+  }, "لا توجد كلمة مرور إدارة بعد. أنشئ واحدة الآن (ستُستخدم للمحفظة والصندوق معًا)."), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "كلمة المرور"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    style: styles.input,
+    value: loginPass,
+    onChange: e => setLoginPass(e.target.value),
+    onKeyDown: e => e.key === "Enter" && handleLogin()
+  }), !adminPasswordHash && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "تأكيد كلمة المرور"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    style: styles.input,
+    value: loginConfirm,
+    onChange: e => setLoginConfirm(e.target.value)
+  })), /*#__PURE__*/React.createElement("label", {
+    style: styles.checkboxRow
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: rememberDevice,
+    onChange: e => setRememberDevice(e.target.checked)
+  }), /*#__PURE__*/React.createElement("span", null, "تذكرني على هذا الجهاز")), loginError && /*#__PURE__*/React.createElement("p", {
+    style: styles.errorText
+  }, loginError), /*#__PURE__*/React.createElement("button", {
+    style: styles.primaryBtn,
+    onClick: handleLogin
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "LogIn",
+    size: 16
+  }), " ", adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"), adminPasswordHash && /*#__PURE__*/React.createElement("button", {
+    style: styles.forgotLink,
+    onClick: () => setForgotPassConfirm(true)
+  }, "نسيت كلمة المرور؟")))), changePassOpen && /*#__PURE__*/React.createElement("div", {
+    style: styles.overlay,
+    onClick: () => setChangePassOpen(false)
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modal,
+    onClick: e => e.stopPropagation()
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.modalHeader
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.modalTitle
+  }, "تغيير كلمة مرور الإدارة"), /*#__PURE__*/React.createElement("button", {
+    style: styles.iconBtn,
+    onClick: () => setChangePassOpen(false)
+  }, /*#__PURE__*/React.createElement(Icon, {
+    name: "X",
+    size: 18
+  }))), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "كلمة المرور الحالية"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    style: styles.input,
+    value: oldPass,
+    onChange: e => setOldPass(e.target.value)
+  }), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "كلمة المرور الجديدة"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    style: styles.input,
+    value: newPass,
+    onChange: e => setNewPass(e.target.value)
+  }), /*#__PURE__*/React.createElement("label", {
+    style: styles.fieldLabel
+  }, "تأكيد كلمة المرور الجديدة"), /*#__PURE__*/React.createElement("input", {
+    type: "password",
+    style: styles.input,
+    value: newPass2,
+    onChange: e => setNewPass2(e.target.value)
+  }), /*#__PURE__*/React.createElement("button", {
+    style: styles.primaryBtn,
+    onClick: handleChangePassword
+  }, "حفظ كلمة المرور الجديدة"))));
+}
+
+/* =========================================================================
+   AppRoot: الشاشة الرئيسية — تختار بين "المحفظة" و"الصندوق"، وتدير حساب
+   الإدارة المشترك وإعدادات مزامنة GitHub المشتركة بين الاثنين.
+   ========================================================================= */
+function WalletDashboardApp() {
+  const [activeModule, setActiveModule] = useState(null); // null | "wallet" | "box"
+  const [authLoading, setAuthLoading] = useState(true);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminPasswordHash, setAdminPasswordHash] = useState(null);
+  const [ghToken, setGhToken] = useState("");
+  const [ghGistId, setGhGistId] = useState("");
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+  useEffect(() => {
+    (async () => {
+      try {
+        const dev = await window.storage.get(ADMIN_DEVICE_KEY, false);
+        if (dev && dev.value === "1") setIsAdmin(true);
+      } catch (e) {}
+      let authFound = false;
+      try {
+        const auth = await window.storage.get(ADMIN_AUTH_KEY, false);
+        if (auth && auth.value) {
+          const parsedAuth = JSON.parse(auth.value);
+          setAdminPasswordHash(parsedAuth.passwordHash || null);
+          authFound = true;
+        }
+      } catch (e) {
+        // مفتاح غير موجود بعد (أول تشغيل) — window.storage.get يرمي خطأ في هذه الحالة
+      }
+      if (!authFound) {
+        // ترحيل: إذا كانت كلمة مرور قديمة محفوظة داخل بيانات المحفظة نفسها، انقلها هنا
+        let migratedHash = null;
+        try {
+          const walletRes = await window.storage.get(STORAGE_KEY, false);
+          if (walletRes && walletRes.value) {
+            const parsedWallet = JSON.parse(walletRes.value);
+            if (parsedWallet.adminPasswordHash) migratedHash = parsedWallet.adminPasswordHash;
+          }
+        } catch (e) {}
+        const finalHash = migratedHash || DEFAULT_ADMIN_HASH;
+        setAdminPasswordHash(finalHash);
+        try {
+          await window.storage.set(ADMIN_AUTH_KEY, JSON.stringify({
+            passwordHash: finalHash
+          }), false);
+        } catch (e) {}
+      }
+      try {
+        const gh = await window.storage.get(GH_CONFIG_KEY, false);
+        if (gh && gh.value) {
+          const parsedGh = JSON.parse(gh.value);
+          setGhToken(parsedGh.token || "");
+          setGhGistId(parsedGh.gistId || "");
+          setAutoBackupEnabled(!!parsedGh.autoBackup);
+        }
+      } catch (e) {}
+      setAuthLoading(false);
+    })();
+  }, []);
+  async function persistAdminHash(hash) {
+    setAdminPasswordHash(hash);
+    try {
+      await window.storage.set(ADMIN_AUTH_KEY, JSON.stringify({
+        passwordHash: hash
+      }), false);
+    } catch (e) {}
+  }
+  async function persistGhConfig(token, gistId, autoBackup = autoBackupEnabled) {
+    try {
+      await window.storage.set(GH_CONFIG_KEY, JSON.stringify({
+        token,
+        gistId,
+        autoBackup
+      }), false);
+    } catch (e) {}
+  }
+  const sharedProps = {
+    isAdmin,
+    setIsAdmin,
+    adminPasswordHash,
+    persistAdminHash,
+    ghToken,
+    setGhToken,
+    ghGistId,
+    setGhGistId,
+    autoBackupEnabled,
+    setAutoBackupEnabled,
+    persistGhConfig,
+    onBack: () => setActiveModule(null)
+  };
+  if (authLoading) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: styles.loadingWrap
+    }, /*#__PURE__*/React.createElement(FontImport, null), /*#__PURE__*/React.createElement("div", {
+      style: styles.loadingSeal
+    }));
+  }
+  if (!activeModule) {
+    return /*#__PURE__*/React.createElement("div", {
+      dir: "rtl",
+      lang: "ar",
+      style: styles.selectorWrap
+    }, /*#__PURE__*/React.createElement(FontImport, null), /*#__PURE__*/React.createElement("h1", {
+      style: styles.selectorTitle
+    }, "اختر القسم"), /*#__PURE__*/React.createElement("div", {
+      style: styles.selectorCards
+    }, /*#__PURE__*/React.createElement("button", {
+      style: styles.selectorCard,
+      onClick: () => setActiveModule("wallet")
+    }, /*#__PURE__*/React.createElement("span", {
+      style: styles.selectorEmoji
+    }, "💰"), /*#__PURE__*/React.createElement("span", {
+      style: styles.selectorCardTitle
+    }, "المحفظة"), /*#__PURE__*/React.createElement("span", {
+      style: styles.selectorCardDesc
+    }, "الادخار الشهري، المتأخرات، والاقتطاعات")), /*#__PURE__*/React.createElement("button", {
+      style: styles.selectorCard,
+      onClick: () => setActiveModule("box")
+    }, /*#__PURE__*/React.createElement("span", {
+      style: styles.selectorEmoji
+    }, "📦"), /*#__PURE__*/React.createElement("span", {
+      style: styles.selectorCardTitle
+    }, "الصندوق"), /*#__PURE__*/React.createElement("span", {
+      style: styles.selectorCardDesc
+    }, "توزيع مبلغ على البيوت حسب عدد الأشخاص"))));
+  }
+  if (activeModule === "wallet") return /*#__PURE__*/React.createElement(WalletDashboard, sharedProps);
+  return /*#__PURE__*/React.createElement(BoxDashboard, sharedProps);
 }
 function AnnualTable({
   data,
@@ -2365,6 +3515,58 @@ const styles = {
     borderTopColor: "transparent",
     animation: "spin 0.9s linear infinite"
   },
+  selectorWrap: {
+    minHeight: "100vh",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 24,
+    background: "#FAF6EE",
+    padding: "24px 16px"
+  },
+  selectorTitle: {
+    fontFamily: "'Cairo', sans-serif",
+    fontWeight: 800,
+    fontSize: 22,
+    color: "#1B2A22",
+    margin: 0
+  },
+  selectorCards: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 16,
+    width: "100%",
+    maxWidth: 360
+  },
+  selectorCard: {
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: 6,
+    width: "100%",
+    padding: "28px 16px",
+    borderRadius: 20,
+    border: "none",
+    background: "#fff",
+    boxShadow: "0 4px 18px rgba(11,110,79,0.12)",
+    cursor: "pointer"
+  },
+  selectorEmoji: {
+    fontSize: 40
+  },
+  selectorCardTitle: {
+    fontFamily: "'Cairo', sans-serif",
+    fontWeight: 800,
+    fontSize: 18,
+    color: "#0B6E4F"
+  },
+  selectorCardDesc: {
+    fontFamily: "'Tajawal', sans-serif",
+    fontSize: 12.5,
+    color: "#6b7d73",
+    textAlign: "center"
+  },
   toast: {
     position: "fixed",
     top: 14,
@@ -2393,7 +3595,19 @@ const styles = {
     alignSelf: "flex-start",
     width: "100%",
     display: "flex",
-    justifyContent: "flex-start"
+    justifyContent: "space-between",
+    alignItems: "center"
+  },
+  backHomeBtn: {
+    background: "rgba(255,255,255,0.14)",
+    border: "none",
+    color: "#fff",
+    fontSize: 12,
+    padding: "6px 14px",
+    borderRadius: 999,
+    fontFamily: "'Tajawal', sans-serif",
+    fontWeight: 700,
+    cursor: "pointer"
   },
   adminBadgeOn: {
     display: "inline-flex",
