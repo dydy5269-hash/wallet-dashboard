@@ -5,6 +5,9 @@ const STORAGE_KEY = "hoq-wallet-data-v2";
 const ADMIN_DEVICE_KEY = "hoq-wallet-admin-device";
 const GH_CONFIG_KEY = "hoq-wallet-gh-config";
 const LAST_PHONE_KEY = "hoq-wallet-last-phone";
+const ADMIN_AUTH_KEY = "hoq-admin-auth"; // كلمة مرور إدارية مشتركة بين المحفظة والصندوق
+const DEFAULT_ADMIN_HASH = "240be518fabd2724ddb6f04eeb1da5967448d7e831c08c8fa822809f74c720a9"; // admin123
+const BOX_STORAGE_KEY = "hoq-box-data-v1";
 
 const MONTHS_AR = ["يناير","فبراير","مارس","أبريل","مايو","يونيو","يوليو","أغسطس","سبتمبر","أكتوبر","نوفمبر","ديسمبر"];
 const MONTHS_SHORT = ["ينا","فبر","مار","أبر","ماي","يون","يول","أغس","سبت","أكت","نوف","ديس"];
@@ -43,6 +46,15 @@ const DEFAULT_DATA = {
   withdrawals: [],
 };
 
+const DEFAULT_BOX_DATA = {
+  title: "صندوق التكافل",
+  members: [
+    { id: "b1", name: "بيت علي سعيد", personCount: 11 },
+    { id: "b2", name: "بيت سعيد احمد", personCount: 8 },
+  ],
+  entries: [],
+};
+
 function migrateData(parsed) {
   if (parsed && parsed.openingBalance === undefined && parsed.balance !== undefined) {
     const totalPayments = (parsed.members || []).reduce(
@@ -66,13 +78,40 @@ function fmt(n) {
 function mKey(year, monthIndex) {
   return `${year}-${monthIndex}`;
 }
+// تنسيق بخانتين عشريتين عند الحاجة (تستخدمه حسابات الصندوق لأن القسمة على عدد الأشخاص قد تنتج كسورًا)
+function fmt2(n) {
+  const rounded = Math.round((Number(n) || 0) * 100) / 100;
+  const sign = rounded < 0 ? "-" : "";
+  const abs = Math.abs(rounded);
+  const str = Number.isInteger(abs) ? abs.toLocaleString("ar-OM") : abs.toLocaleString("ar-OM", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return sign + str;
+}
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
 async function sha256(text) {
   const enc = new TextEncoder().encode(text);
   const buf = await crypto.subtle.digest("SHA-256", enc);
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export default function WalletDashboard() {
+function WalletDashboard({
+  isAdmin,
+  setIsAdmin,
+  adminPasswordHash,
+  persistAdminHash,
+  ghToken,
+  setGhToken,
+  ghGistId,
+  setGhGistId,
+  autoBackupEnabled,
+  setAutoBackupEnabled,
+  persistGhConfig,
+  onBack,
+}) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState("home");
@@ -90,7 +129,6 @@ export default function WalletDashboard() {
   const [statsYear, setStatsYear] = useState(null);
   const [editingMemberId, setEditingMemberId] = useState(null);
   const [editingNameValue, setEditingNameValue] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [loginPass, setLoginPass] = useState("");
   const [loginConfirm, setLoginConfirm] = useState("");
@@ -103,10 +141,7 @@ export default function WalletDashboard() {
   const [oldPass, setOldPass] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newPass2, setNewPass2] = useState("");
-  const [ghToken, setGhToken] = useState("");
-  const [ghGistId, setGhGistId] = useState("");
   const [gistBusy, setGistBusy] = useState(false);
-  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
   const [lastAutoBackupAt, setLastAutoBackupAt] = useState(null);
   const fileInputRef = useRef(null);
   const saveTimer = useRef(null);
@@ -131,19 +166,6 @@ export default function WalletDashboard() {
       } finally {
         setLoading(false);
       }
-      try {
-        const dev = await window.storage.get(ADMIN_DEVICE_KEY, false);
-        if (dev && dev.value === "1") setIsAdmin(true);
-      } catch (e) {}
-      try {
-        const gh = await window.storage.get(GH_CONFIG_KEY, false);
-        if (gh && gh.value) {
-          const parsedGh = JSON.parse(gh.value);
-          setGhToken(parsedGh.token || "");
-          setGhGistId(parsedGh.gistId || "");
-          setAutoBackupEnabled(!!parsedGh.autoBackup);
-        }
-      } catch (e) {}
       try {
         const lp = await window.storage.get(LAST_PHONE_KEY, false);
         if (lp && lp.value) setWaPhone(lp.value);
@@ -184,12 +206,6 @@ export default function WalletDashboard() {
     return true;
   };
 
-  async function persistGhConfig(token, gistId, autoBackup = autoBackupEnabled) {
-    try {
-      await window.storage.set(GH_CONFIG_KEY, JSON.stringify({ token, gistId, autoBackup }), false);
-    } catch (e) {}
-  }
-
   async function persistLastPhone(phone) {
     try {
       await window.storage.set(LAST_PHONE_KEY, phone, false);
@@ -198,7 +214,7 @@ export default function WalletDashboard() {
 
   async function handleLogin() {
     setLoginError("");
-    if (!data.adminPasswordHash) {
+    if (!adminPasswordHash) {
       if (!loginPass || loginPass.length < 4) {
         setLoginError("كلمة المرور يجب أن تكون 4 أحرف/أرقام على الأقل");
         return;
@@ -208,7 +224,7 @@ export default function WalletDashboard() {
         return;
       }
       const hash = await sha256(loginPass);
-      update((prev) => ({ ...prev, adminPasswordHash: hash }));
+      await persistAdminHash(hash);
       setIsAdmin(true);
       if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
       setLoginOpen(false);
@@ -218,7 +234,7 @@ export default function WalletDashboard() {
       return;
     }
     const hash = await sha256(loginPass);
-    if (hash === data.adminPasswordHash) {
+    if (hash === adminPasswordHash) {
       setIsAdmin(true);
       if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
       setLoginOpen(false);
@@ -238,7 +254,7 @@ export default function WalletDashboard() {
   }
 
   async function resetAdminPassword() {
-    update((prev) => ({ ...prev, adminPasswordHash: null }));
+    await persistAdminHash(null);
     setIsAdmin(false);
     try {
       await window.storage.delete(ADMIN_DEVICE_KEY, false);
@@ -252,7 +268,7 @@ export default function WalletDashboard() {
 
   async function handleChangePassword() {
     const oldHash = await sha256(oldPass);
-    if (oldHash !== data.adminPasswordHash) {
+    if (oldHash !== adminPasswordHash) {
       flashToast("كلمة المرور الحالية غير صحيحة");
       return;
     }
@@ -265,7 +281,7 @@ export default function WalletDashboard() {
       return;
     }
     const hash = await sha256(newPass);
-    update((prev) => ({ ...prev, adminPasswordHash: hash }));
+    await persistAdminHash(hash);
     setChangePassOpen(false);
     setOldPass("");
     setNewPass("");
@@ -912,6 +928,7 @@ export default function WalletDashboard() {
       {/* ===== Header / Seal ===== */}
       <div style={styles.headerCard} className="no-print">
         <div style={styles.adminBadgeRow}>
+          <button style={styles.backHomeBtn} onClick={onBack}>🏠 الرئيسية</button>
           {isAdmin ? (
             <span style={styles.adminBadgeOn}><Check size={12} /> وضع الإدارة</span>
           ) : (
@@ -1438,7 +1455,7 @@ export default function WalletDashboard() {
           <div style={styles.modal} onClick={(e) => e.stopPropagation()}>
             <div style={styles.modalHeader}>
               <h3 style={styles.modalTitle}>
-                {forgotPassConfirm ? "إعادة تعيين كلمة المرور" : data.adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"}
+                {forgotPassConfirm ? "إعادة تعيين كلمة المرور" : adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"}
               </h3>
               <button style={styles.iconBtn} onClick={() => { setLoginOpen(false); setForgotPassConfirm(false); }}><X size={18} /></button>
             </div>
@@ -1455,7 +1472,7 @@ export default function WalletDashboard() {
               </>
             ) : (
               <>
-                {!data.adminPasswordHash && (
+                {!adminPasswordHash && (
                   <p style={styles.hint}>لا توجد كلمة مرور إدارة بعد. أنشئ واحدة الآن لحماية التعديل على المحفظة.</p>
                 )}
                 <label style={styles.fieldLabel}>كلمة المرور</label>
@@ -1466,7 +1483,7 @@ export default function WalletDashboard() {
                   onChange={(e) => setLoginPass(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && handleLogin()}
                 />
-                {!data.adminPasswordHash && (
+                {!adminPasswordHash && (
                   <>
                     <label style={styles.fieldLabel}>تأكيد كلمة المرور</label>
                     <input type="password" style={styles.input} value={loginConfirm} onChange={(e) => setLoginConfirm(e.target.value)} />
@@ -1478,9 +1495,9 @@ export default function WalletDashboard() {
                 </label>
                 {loginError && <p style={styles.errorText}>{loginError}</p>}
                 <button style={styles.primaryBtn} onClick={handleLogin}>
-                  <LogIn size={16} /> {data.adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"}
+                  <LogIn size={16} /> {adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"}
                 </button>
-                {data.adminPasswordHash && (
+                {adminPasswordHash && (
                   <button style={styles.forgotLink} onClick={() => setForgotPassConfirm(true)}>نسيت كلمة المرور؟</button>
                 )}
               </>
@@ -1509,6 +1526,919 @@ export default function WalletDashboard() {
       )}
     </div>
   );
+}
+
+/* =========================================================================
+   الصندوق: أداة حساب وتوزيع مبلغ على "بيوت" (أعضاء) حسب عدد الأشخاص في كل بيت.
+   لا يتتبع دفعًا ولا رصيدًا فعليًا — فقط يحسب نصيب كل بيت من كل مبلغ يُدخله الإداري.
+   ========================================================================= */
+function BoxDashboard({
+  isAdmin,
+  setIsAdmin,
+  adminPasswordHash,
+  persistAdminHash,
+  ghToken,
+  setGhToken,
+  ghGistId,
+  setGhGistId,
+  autoBackupEnabled,
+  setAutoBackupEnabled,
+  persistGhConfig,
+  onBack,
+}) {
+  const [data, setData] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [tab, setTab] = useState("members");
+  const [toast, setToast] = useState("");
+
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [loginPass, setLoginPass] = useState("");
+  const [loginConfirm, setLoginConfirm] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [forgotPassConfirm, setForgotPassConfirm] = useState(false);
+  const [rememberDevice, setRememberDevice] = useState(true);
+  const [changePassOpen, setChangePassOpen] = useState(false);
+  const [oldPass, setOldPass] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [newPass2, setNewPass2] = useState("");
+
+  const [addingMember, setAddingMember] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newCount, setNewCount] = useState("");
+  const [editingMemberId, setEditingMemberId] = useState(null);
+  const [editingNameValue, setEditingNameValue] = useState("");
+  const [editingCountValue, setEditingCountValue] = useState("");
+  const [editingTitle, setEditingTitle] = useState(false);
+
+  const [entryAmount, setEntryAmount] = useState("");
+  const [entryDate, setEntryDate] = useState("");
+  const [entryReason, setEntryReason] = useState("");
+  const [expandedEntryId, setExpandedEntryId] = useState(null);
+
+  const [gistBusy, setGistBusy] = useState(false);
+  const [lastAutoBackupAt, setLastAutoBackupAt] = useState(null);
+  const saveTimer = useRef(null);
+  const autoBackupTimer = useRef(null);
+  const skipNextAutoBackup = useRef(true);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const res = await window.storage.get(BOX_STORAGE_KEY, false);
+        if (res && res.value) {
+          setData(JSON.parse(res.value));
+        } else {
+          setData(DEFAULT_BOX_DATA);
+        }
+      } catch (e) {
+        setData(DEFAULT_BOX_DATA);
+      } finally {
+        setLoading(false);
+      }
+    })();
+  }, []);
+
+  const persist = useCallback((next) => {
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(async () => {
+      try {
+        await window.storage.set(BOX_STORAGE_KEY, JSON.stringify(next), false);
+      } catch (e) {
+        console.error("فشل الحفظ", e);
+      }
+    }, 300);
+  }, []);
+
+  const update = (fn) => {
+    setData((prev) => {
+      const next = typeof fn === "function" ? fn(prev) : fn;
+      persist(next);
+      return next;
+    });
+  };
+
+  const flashToast = (msg, duration = 2200) => {
+    setToast(msg);
+    setTimeout(() => setToast(""), duration);
+  };
+
+  const requireAdmin = () => {
+    if (!isAdmin) {
+      flashToast("سجّل دخول الإدارة أولاً للتعديل");
+      setLoginOpen(true);
+      return false;
+    }
+    return true;
+  };
+
+  async function handleLogin() {
+    setLoginError("");
+    if (!adminPasswordHash) {
+      if (!loginPass || loginPass.length < 4) {
+        setLoginError("كلمة المرور يجب أن تكون 4 أحرف/أرقام على الأقل");
+        return;
+      }
+      if (loginPass !== loginConfirm) {
+        setLoginError("كلمتا المرور غير متطابقتين");
+        return;
+      }
+      const hash = await sha256(loginPass);
+      await persistAdminHash(hash);
+      setIsAdmin(true);
+      if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
+      setLoginOpen(false);
+      setLoginPass("");
+      setLoginConfirm("");
+      flashToast("تم إنشاء كلمة مرور الإدارة وتسجيل الدخول");
+      return;
+    }
+    const hash = await sha256(loginPass);
+    if (hash === adminPasswordHash) {
+      setIsAdmin(true);
+      if (rememberDevice) await window.storage.set(ADMIN_DEVICE_KEY, "1", false);
+      setLoginOpen(false);
+      setLoginPass("");
+      flashToast("تم تسجيل دخول الإدارة");
+    } else {
+      setLoginError("كلمة المرور غير صحيحة");
+    }
+  }
+
+  async function handleLogout() {
+    setIsAdmin(false);
+    try {
+      await window.storage.delete(ADMIN_DEVICE_KEY, false);
+    } catch (e) {}
+    flashToast("تم تسجيل الخروج");
+  }
+
+  async function resetAdminPassword() {
+    await persistAdminHash(null);
+    setIsAdmin(false);
+    try {
+      await window.storage.delete(ADMIN_DEVICE_KEY, false);
+    } catch (e) {}
+    setForgotPassConfirm(false);
+    setLoginPass("");
+    setLoginConfirm("");
+    setLoginError("");
+    flashToast("تمت إزالة كلمة المرور الحالية، أنشئ كلمة مرور جديدة الآن");
+  }
+
+  async function handleChangePassword() {
+    const oldHash = await sha256(oldPass);
+    if (oldHash !== adminPasswordHash) {
+      flashToast("كلمة المرور الحالية غير صحيحة");
+      return;
+    }
+    if (!newPass || newPass.length < 4) {
+      flashToast("كلمة المرور الجديدة قصيرة جدًا");
+      return;
+    }
+    if (newPass !== newPass2) {
+      flashToast("كلمتا المرور الجديدتان غير متطابقتين");
+      return;
+    }
+    const hash = await sha256(newPass);
+    await persistAdminHash(hash);
+    setChangePassOpen(false);
+    setOldPass("");
+    setNewPass("");
+    setNewPass2("");
+    flashToast("تم تغيير كلمة مرور الإدارة");
+  }
+
+  function addMember() {
+    if (!requireAdmin()) return;
+    if (!newName.trim()) { flashToast("أدخل اسم البيت/العضو"); return; }
+    const count = Number(newCount);
+    if (!count || count <= 0) { flashToast("أدخل عدد الأشخاص"); return; }
+    update((prev) => ({
+      ...prev,
+      members: [...prev.members, { id: uid(), name: newName.trim(), personCount: count }],
+    }));
+    setNewName("");
+    setNewCount("");
+    setAddingMember(false);
+    flashToast("تمت إضافة العضو");
+  }
+
+  function removeMember(id) {
+    if (!requireAdmin()) return;
+    update((prev) => ({ ...prev, members: prev.members.filter((m) => m.id !== id) }));
+  }
+
+  function startEditMember(m) {
+    if (!requireAdmin()) return;
+    setEditingMemberId(m.id);
+    setEditingNameValue(m.name);
+    setEditingCountValue(String(m.personCount));
+  }
+
+  function saveEditMember() {
+    if (!requireAdmin()) return;
+    const count = Number(editingCountValue);
+    update((prev) => ({
+      ...prev,
+      members: prev.members.map((m) =>
+        m.id === editingMemberId
+          ? { ...m, name: editingNameValue.trim() || m.name, personCount: count > 0 ? count : m.personCount }
+          : m
+      ),
+    }));
+    setEditingMemberId(null);
+  }
+
+  function addEntry() {
+    if (!requireAdmin()) return;
+    const amt = Number(entryAmount);
+    if (!amt || amt <= 0) { flashToast("أدخل مبلغًا صحيحًا"); return; }
+    if (!entryDate) { flashToast("أدخل التاريخ"); return; }
+    const totalPersons = data.members.reduce((s, m) => s + Number(m.personCount || 0), 0);
+    if (totalPersons <= 0) { flashToast("أضف الأعضاء (البيوت) وعدد الأشخاص أولاً"); return; }
+    const perPerson = amt / totalPersons;
+    const breakdown = data.members.map((m) => ({
+      memberId: m.id,
+      name: m.name,
+      personCount: Number(m.personCount || 0),
+      share: perPerson * Number(m.personCount || 0),
+    }));
+    const entry = { id: uid(), date: entryDate, amount: amt, reason: entryReason || "", totalPersons, perPerson, breakdown };
+    update((prev) => ({ ...prev, entries: [...prev.entries, entry] }));
+    setEntryAmount("");
+    setEntryDate("");
+    setEntryReason("");
+    flashToast("تمت إضافة التوزيع");
+  }
+
+  function removeEntry(id) {
+    if (!requireAdmin()) return;
+    update((prev) => ({ ...prev, entries: prev.entries.filter((e) => e.id !== id) }));
+  }
+
+  // الوظيفة الأساسية للحفظ في Gist (ملف منفصل داخل نفس الـ Gist المستخدم للمحفظة)
+  async function pushToGist(dataToSave, { silent = false } = {}) {
+    if (!ghToken.trim()) {
+      if (!silent) flashToast("أدخل GitHub Token أولاً");
+      return false;
+    }
+    try {
+      const body = {
+        description: `نسخة احتياطية صندوق - ${dataToSave.title} - ${new Date().toLocaleDateString("ar-OM")}`,
+        public: false,
+        files: { "box-data.json": { content: JSON.stringify(dataToSave, null, 2) } },
+      };
+      if (!ghGistId.trim()) {
+        if (!silent) flashToast("احفظ المحفظة أولًا في GitHub لإنشاء الـ Gist، ثم جرّب هنا");
+        return false;
+      }
+      const res = await fetch(`https://api.github.com/gists/${ghGistId.trim()}`, {
+        method: "PATCH",
+        headers: {
+          Authorization: `token ${ghToken.trim()}`,
+          Accept: "application/vnd.github+json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const errJson = await res.json();
+          detail = errJson.message || "";
+        } catch (_) {}
+        throw new Error(`HTTP ${res.status}${detail ? " - " + detail : ""}`);
+      }
+      if (silent) {
+        setLastAutoBackupAt(new Date());
+        flashToast("✅ تم الحفظ الاحتياطي التلقائي للصندوق في GitHub");
+      } else {
+        flashToast("تم حفظ نسخة بيانات الصندوق في GitHub Gist");
+      }
+      return true;
+    } catch (e) {
+      if (!silent) flashToast("خطأ: " + (e.message || "تعذر الحفظ في GitHub"), 6000);
+      return false;
+    }
+  }
+
+  async function saveToGist() {
+    if (!requireAdmin()) return;
+    setGistBusy(true);
+    try {
+      await pushToGist(data, { silent: false });
+    } finally {
+      setGistBusy(false);
+    }
+  }
+
+  async function restoreFromGist() {
+    if (!requireAdmin()) return;
+    if (!ghToken.trim() || !ghGistId.trim()) {
+      flashToast("أدخل GitHub Token و Gist ID أولاً");
+      return;
+    }
+    setGistBusy(true);
+    try {
+      const res = await fetch(`https://api.github.com/gists/${ghGistId.trim()}`, {
+        headers: { Authorization: `token ${ghToken.trim()}`, Accept: "application/vnd.github+json" },
+      });
+      if (!res.ok) {
+        let detail = "";
+        try {
+          const errJson = await res.json();
+          detail = errJson.message || "";
+        } catch (_) {}
+        throw new Error(`HTTP ${res.status}${detail ? " - " + detail : ""}`);
+      }
+      const json = await res.json();
+      const file = json.files?.["box-data.json"];
+      if (!file) throw new Error("لا يوجد ملف box-data.json داخل هذا الـ Gist بعد — احفظ نسخة من هنا أولًا");
+      const parsed = JSON.parse(file.content);
+      if (!parsed.members) throw new Error("محتوى الملف غير صالح");
+      update(() => parsed);
+      flashToast("تم استرجاع بيانات الصندوق من GitHub بنجاح");
+    } catch (e) {
+      flashToast("خطأ: " + (e.message || "تعذر الاسترجاع من GitHub"), 6000);
+    } finally {
+      setGistBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (loading) return;
+    if (skipNextAutoBackup.current) {
+      skipNextAutoBackup.current = false;
+      return;
+    }
+    if (!isAdmin || !autoBackupEnabled || !ghToken.trim() || !ghGistId.trim()) return;
+    if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    autoBackupTimer.current = setTimeout(() => {
+      pushToGist(data, { silent: true });
+    }, 10000);
+    return () => {
+      if (autoBackupTimer.current) clearTimeout(autoBackupTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, isAdmin, autoBackupEnabled]);
+
+  if (loading || !data) {
+    return (
+      <div style={styles.loadingWrap}>
+        <FontImport />
+        <div style={styles.loadingSeal} />
+        <p style={{ fontFamily: "Tajawal, sans-serif", color: "#6b7d73" }}>جارِ فتح الصندوق…</p>
+      </div>
+    );
+  }
+
+  const totalPersons = data.members.reduce((s, m) => s + Number(m.personCount || 0), 0);
+  const grandTotalAllEntries = data.entries.reduce((s, e) => s + Number(e.amount || 0), 0);
+  const sortedEntries = [...data.entries].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+  // إجمالي نصيب كل بيت عبر كل التوزيعات المسجّلة (بالاعتماد على اللقطة المحفوظة وقت كل توزيع)
+  const memberTotalsMap = {};
+  data.entries.forEach((e) => {
+    (e.breakdown || []).forEach((b) => {
+      if (!memberTotalsMap[b.memberId]) memberTotalsMap[b.memberId] = { memberId: b.memberId, name: b.name, total: 0 };
+      memberTotalsMap[b.memberId].total += b.share;
+    });
+  });
+  const memberTotalsList = Object.values(memberTotalsMap).sort((a, b) => b.total - a.total);
+
+  function printBoxStats() {
+    const rows = memberTotalsList
+      .map((x) => `<tr><td class="name">${escapeHtml(x.name)}</td><td>${fmt2(x.total)} ر.ع</td></tr>`)
+      .join("");
+    const entriesRows = sortedEntries
+      .map((e) => `<tr><td>${e.date}</td><td>${escapeHtml(e.reason || "—")}</td><td>${fmt2(e.amount)} ر.ع</td><td>${e.totalPersons}</td></tr>`)
+      .join("");
+    const html = `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>إحصائيات ${escapeHtml(data.title)}</title>
+<style>
+  body{font-family:Tahoma,Arial,sans-serif;padding:24px;color:#1B2A22;}
+  h2{margin:0 0 4px;font-size:18px;}
+  table{border-collapse:collapse;width:100%;margin-top:14px;font-size:12px;}
+  th,td{border:1px solid #999;padding:6px 5px;text-align:center;}
+  td.name{text-align:right;font-weight:600;}
+  thead th{background:#eee;}
+  .toolbar{display:flex;gap:10px;margin-bottom:16px;}
+  .toolbar button{font-family:Tahoma,Arial,sans-serif;font-size:14px;padding:9px 18px;border-radius:8px;border:none;cursor:pointer;font-weight:700;}
+  .btn-print{background:#0B6E4F;color:#fff;}
+  .btn-close{background:#eee;color:#333;}
+  @media print{.toolbar{display:none;}}
+  .letterhead{display:flex;align-items:center;gap:12px;border-bottom:2px solid #0B6E4F;padding-bottom:12px;margin-bottom:12px;}
+  .logo{width:46px;height:46px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#12946b,#084A36);display:flex;align-items:center;justify-content:center;font-size:22px;flex-shrink:0;box-shadow:0 2px 6px rgba(0,0,0,0.25) inset;}
+  .balance-box{background:#0B6E4F;color:#fff;border-radius:10px;padding:10px 16px;margin:14px 0;display:inline-block;font-weight:800;font-size:15px;}
+  h3.section{font-size:14px;margin:22px 0 8px;color:#0B6E4F;}
+</style></head><body>
+<div class="toolbar">
+  <button class="btn-print" onclick="window.print()">🖨️ طباعة</button>
+  <button class="btn-close" onclick="window.close()">✕ إغلاق</button>
+</div>
+<div class="letterhead">
+  <div class="logo">📦</div>
+  <div><h2>${escapeHtml(data.title)}</h2></div>
+</div>
+<div class="balance-box">إجمالي كل التوزيعات: ${fmt2(grandTotalAllEntries)} ر.ع</div>
+<h3 class="section">إجمالي نصيب كل بيت (تراكمي)</h3>
+<table><thead><tr><th>الاسم</th><th>الإجمالي المستحق</th></tr></thead><tbody>${rows}</tbody></table>
+<h3 class="section">سجل التوزيعات</h3>
+<table><thead><tr><th>التاريخ</th><th>السبب</th><th>المبلغ</th><th>عدد الأشخاص</th></tr></thead><tbody>${entriesRows}</tbody></table>
+</body></html>`;
+    const win = window.open("", "_blank");
+    if (!win) { flashToast("يرجى السماح بالنوافذ المنبثقة لهذا الموقع"); return; }
+    win.document.open();
+    win.document.write(html);
+    win.document.close();
+    win.focus();
+  }
+
+  return (
+    <div dir="rtl" lang="ar" style={styles.app}>
+      <FontImport />
+      {toast && <div style={styles.toast}>{toast}</div>}
+
+      <div style={styles.headerCard} className="no-print">
+        <div style={styles.adminBadgeRow}>
+          <button style={styles.backHomeBtn} onClick={onBack}>🏠 الرئيسية</button>
+          {isAdmin ? (
+            <span style={styles.adminBadgeOn}><Check size={12} /> وضع الإدارة</span>
+          ) : (
+            <button style={styles.adminBadgeOff} onClick={() => setLoginOpen(true)}>
+              <Lock size={12} /> دخول الإدارة
+            </button>
+          )}
+        </div>
+        <div style={styles.sealWrap}>
+          <div style={styles.seal}>
+            <div style={styles.sealInner}>
+              <span style={styles.sealLabel}>إجمالي كل التوزيعات</span>
+              <span style={styles.sealAmount}>{fmt2(grandTotalAllEntries)}</span>
+              <span style={styles.sealCurrency}>ريال عُماني</span>
+            </div>
+          </div>
+        </div>
+        <div style={styles.headerInfo}>
+          {editingTitle && isAdmin ? (
+            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                autoFocus
+                style={styles.input}
+                value={data.title}
+                onChange={(e) => update((p) => ({ ...p, title: e.target.value }))}
+                onKeyDown={(e) => e.key === "Enter" && setEditingTitle(false)}
+              />
+              <button style={styles.smallPrimaryBtn} onClick={() => setEditingTitle(false)}>تم</button>
+            </div>
+          ) : (
+            <>
+              <h1 style={styles.accName}>{data.title}</h1>
+              <p style={styles.accNumber}>{data.members.length} بيت · {totalPersons} شخص</p>
+              {isAdmin && (
+                <button style={styles.editLink} onClick={() => setEditingTitle(true)}>تعديل اسم الصندوق</button>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <div style={styles.tabs} className="no-print">
+        <button style={{ ...styles.tabBtn, ...(tab === "members" ? styles.tabBtnActive : {}) }} onClick={() => setTab("members")}>
+          <Users size={16} /> الأعضاء
+        </button>
+        <button style={{ ...styles.tabBtn, ...(tab === "entries" ? styles.tabBtnActive : {}) }} onClick={() => setTab("entries")}>
+          <ArrowRightLeft size={16} /> التوزيعات
+        </button>
+        <button style={{ ...styles.tabBtn, ...(tab === "stats" ? styles.tabBtnActive : {}) }} onClick={() => setTab("stats")}>
+          <ScrollText size={16} /> الإحصائيات
+        </button>
+        <button style={{ ...styles.tabBtn, ...(tab === "settings" ? styles.tabBtnActive : {}) }} onClick={() => setTab("settings")}>
+          <Settings size={16} /> الإعدادات
+        </button>
+      </div>
+
+      {tab === "members" && (
+        <>
+          <p style={styles.hint} className="no-print">
+            كل عضو هنا يمثّل بيتًا، وعدد الأشخاص فيه يحدّد نصيبه من أي مبلغ يُوزَّع لاحقًا في تبويب "التوزيعات".
+          </p>
+          <div style={styles.card} className="no-print">
+            {data.members.map((m) => (
+              <div key={m.id} style={styles.memberRow}>
+                {isAdmin && (
+                  <button style={styles.deleteBtn} onClick={() => removeMember(m.id)} aria-label="حذف">
+                    <Trash2 size={15} />
+                  </button>
+                )}
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  {isAdmin && editingMemberId === m.id ? (
+                    <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                      <input
+                        autoFocus
+                        style={{ ...styles.nameEditInput, flex: 1 }}
+                        value={editingNameValue}
+                        onChange={(e) => setEditingNameValue(e.target.value)}
+                      />
+                      <input
+                        style={{ ...styles.nameEditInput, width: 60 }}
+                        type="number"
+                        value={editingCountValue}
+                        onChange={(e) => setEditingCountValue(e.target.value)}
+                      />
+                      <button style={styles.confirmNameBtn} onClick={saveEditMember} aria-label="حفظ">
+                        <Check size={14} />
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={styles.memberNameRow}>
+                      <span style={styles.memberName}>{m.name}</span>
+                      {isAdmin && (
+                        <button style={styles.editNameBtn} onClick={() => startEditMember(m)} aria-label="تعديل">
+                          <Pencil size={12} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  <div style={styles.memberTotal}>عدد الأشخاص: {m.personCount}</div>
+                </div>
+                <div style={styles.viewOnlyAmount}>
+                  {fmt2(memberTotalsMap[m.id]?.total || 0)} ر.ع
+                </div>
+              </div>
+            ))}
+
+            {isAdmin && (addingMember ? (
+              <div style={styles.addRow}>
+                <input autoFocus style={styles.input} placeholder="اسم البيت/العضو" value={newName} onChange={(e) => setNewName(e.target.value)} />
+                <input style={{ ...styles.input, width: 90 }} type="number" placeholder="عدد الأشخاص" value={newCount} onChange={(e) => setNewCount(e.target.value)} />
+                <button style={styles.smallPrimaryBtn} onClick={addMember}>إضافة</button>
+                <button style={styles.smallGhostBtn} onClick={() => { setAddingMember(false); setNewName(""); setNewCount(""); }}>إلغاء</button>
+              </div>
+            ) : (
+              <button style={styles.addMemberBtn} onClick={() => { if (requireAdmin()) setAddingMember(true); }}>
+                <Plus size={16} /> إضافة عضو جديد
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      {tab === "entries" && (
+        <>
+          {isAdmin && (
+            <div style={styles.card} className="no-print">
+              <h3 style={styles.sectionTitle}>توزيع مبلغ جديد</h3>
+              <label style={styles.fieldLabel}>التاريخ</label>
+              <input type="date" style={styles.input} value={entryDate} onChange={(e) => setEntryDate(e.target.value)} />
+              <label style={styles.fieldLabel}>السبب (اختياري)</label>
+              <input style={styles.input} placeholder="مثال: عزاء / مناسبة" value={entryReason} onChange={(e) => setEntryReason(e.target.value)} />
+              <label style={styles.fieldLabel}>المبلغ الإجمالي (ر.ع)</label>
+              <input type="number" style={styles.input} placeholder="0" value={entryAmount} onChange={(e) => setEntryAmount(e.target.value)} />
+              <button style={{ ...styles.smallPrimaryBtn, width: "100%", marginTop: 8, justifyContent: "center" }} onClick={addEntry}>
+                توزيع المبلغ على الأعضاء
+              </button>
+            </div>
+          )}
+
+          <div style={styles.card} className="no-print">
+            <h3 style={styles.sectionTitle}>سجل التوزيعات</h3>
+            {sortedEntries.length === 0 && (
+              <p style={{ ...styles.hint, textAlign: "center", padding: "20px 0" }}>لا توجد توزيعات مسجلة بعد</p>
+            )}
+            {sortedEntries.map((e) => (
+              <div key={e.id} style={styles.withdrawRow}>
+                {isAdmin && (
+                  <button style={styles.deleteBtn} onClick={() => removeEntry(e.id)} aria-label="حذف">
+                    <Trash2 size={15} />
+                  </button>
+                )}
+                <div style={{ flex: 1, cursor: "pointer" }} onClick={() => setExpandedEntryId(expandedEntryId === e.id ? null : e.id)}>
+                  <div style={styles.wReason}>{e.reason || "توزيع بدون سبب محدد"}</div>
+                  <div style={styles.wDate}>{e.date}</div>
+                  <div style={styles.wShare}>
+                    {e.totalPersons} شخص · نصيب كل شخص {fmt2(e.perPerson)} ر.ع
+                  </div>
+                  {expandedEntryId === e.id && (
+                    <div style={{ marginTop: 8 }}>
+                      {e.breakdown.map((b) => (
+                        <div key={b.memberId} style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5, padding: "3px 0", borderTop: "1px dashed #E3DCC9" }}>
+                          <span>{b.name} ({b.personCount})</span>
+                          <span style={{ fontWeight: 700 }}>{fmt2(b.share)} ر.ع</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div style={styles.wAmount}>{fmt2(Number(e.amount))} ر.ع</div>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {tab === "stats" && (
+        <>
+          <div style={styles.summaryRow} className="no-print">
+            <div style={styles.summaryChip}>
+              <span style={styles.summaryNum}>{data.entries.length}</span>
+              <span style={styles.summaryLbl}>عملية توزيع</span>
+            </div>
+            <div style={styles.summaryChip}>
+              <span style={{ ...styles.summaryNum, color: "#0B6E4F" }}>{fmt2(grandTotalAllEntries)}</span>
+              <span style={styles.summaryLbl}>إجمالي الموزَّع</span>
+            </div>
+          </div>
+          <div style={styles.card} className="no-print">
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={styles.sectionTitle}>إجمالي نصيب كل بيت (تراكمي)</h3>
+              {memberTotalsList.length > 0 && (
+                <button style={styles.printBtn} onClick={printBoxStats}>
+                  <Printer size={15} /> طباعة PDF
+                </button>
+              )}
+            </div>
+            {memberTotalsList.length === 0 ? (
+              <p style={{ ...styles.hint, textAlign: "center", padding: "16px 0" }}>لا توجد بيانات بعد</p>
+            ) : (
+              memberTotalsList.map((x) => (
+                <div key={x.memberId} style={styles.arrearsListRow}>
+                  <div style={{ flex: 1 }}>
+                    <div style={styles.memberName}>{x.name}</div>
+                  </div>
+                  <div style={{ fontWeight: 800, color: "#0B6E4F" }}>{fmt2(x.total)} ر.ع</div>
+                </div>
+              ))
+            )}
+          </div>
+        </>
+      )}
+
+      {tab === "settings" && (
+        <>
+          <div style={styles.card}>
+            <h3 style={styles.sectionTitle}>تسجيل دخول الإدارة</h3>
+            {isAdmin ? (
+              <>
+                <p style={styles.hint}>أنت مسجّل دخول كمسؤول، ويمكنك التعديل على بيانات الصندوق (مشترك مع المحفظة).</p>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button style={styles.smallGhostBtn} onClick={() => setChangePassOpen(true)}>تغيير كلمة المرور</button>
+                  <button style={styles.logoutBtn} onClick={handleLogout}><LogOut size={14} /> تسجيل الخروج</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <p style={styles.hint}>الوضع الحالي: عرض فقط. سجّل دخول الإدارة (نفس حساب المحفظة) لتتمكن من التعديل.</p>
+                <button style={styles.primaryBtn} onClick={() => setLoginOpen(true)}><LogIn size={16} /> تسجيل الدخول</button>
+              </>
+            )}
+          </div>
+
+          {isAdmin && (
+          <div style={styles.card}>
+            <h3 style={styles.sectionTitle}><Github size={15} style={{ verticalAlign: "-2px", marginLeft: 4 }} /> مزامنة GitHub (نفس Gist المحفظة)</h3>
+            <p style={styles.hint}>يُحفظ هنا ملف "box-data.json" داخل نفس الـ Gist المستخدم للمحفظة. احفظ نسخة المحفظة أولًا مرة واحدة لإنشاء الـ Gist إذا لم يكن موجودًا.</p>
+            <label style={styles.fieldLabel}>GitHub Token</label>
+            <input
+              type="password"
+              style={styles.input}
+              placeholder="ghp_...."
+              value={ghToken}
+              onChange={(e) => { setGhToken(e.target.value); persistGhConfig(e.target.value, ghGistId); }}
+            />
+            <label style={styles.fieldLabel}>Gist ID</label>
+            <input
+              style={styles.input}
+              placeholder="نفس Gist ID المستخدم في المحفظة"
+              value={ghGistId}
+              onChange={(e) => { setGhGistId(e.target.value); persistGhConfig(ghToken, e.target.value); }}
+            />
+            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+              <button style={styles.backupBtn} disabled={gistBusy} onClick={saveToGist}>
+                <UploadCloud size={15} /> {gistBusy ? "جارٍ الحفظ…" : "حفظ نسخة في GitHub"}
+              </button>
+              <button style={styles.backupBtnAlt} disabled={gistBusy} onClick={restoreFromGist}>
+                <DownloadCloud size={15} /> {gistBusy ? "جارٍ الاسترجاع…" : "استرجاع من GitHub"}
+              </button>
+            </div>
+            <label style={styles.autoBackupRow}>
+              <input
+                type="checkbox"
+                checked={autoBackupEnabled}
+                onChange={(e) => {
+                  setAutoBackupEnabled(e.target.checked);
+                  persistGhConfig(ghToken, ghGistId, e.target.checked);
+                }}
+              />
+              <span>نسخ احتياطي تلقائي عند كل تعديل (إعداد مشترك مع المحفظة)</span>
+            </label>
+            {autoBackupEnabled && lastAutoBackupAt && (
+              <p style={{ ...styles.hint, marginTop: 4, color: "#0B6E4F" }}>آخر نسخة تلقائية: {lastAutoBackupAt.toLocaleString("ar-OM")}</p>
+            )}
+          </div>
+          )}
+        </>
+      )}
+
+      {/* ===== Admin login modal ===== */}
+      {loginOpen && (
+        <div style={styles.overlay} onClick={() => { setLoginOpen(false); setForgotPassConfirm(false); }}>
+          <div style={styles.modal} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.modalHeader}>
+              <h3 style={styles.modalTitle}>
+                {forgotPassConfirm ? "إعادة تعيين كلمة المرور" : adminPasswordHash ? "تسجيل دخول الإدارة" : "إنشاء كلمة مرور الإدارة"}
+              </h3>
+              <button style={styles.iconBtn} onClick={() => { setLoginOpen(false); setForgotPassConfirm(false); }}><X size={18} /></button>
+            </div>
+            {forgotPassConfirm ? (
+              <>
+                <p style={styles.hint}>سيتم حذف كلمة المرور الحالية بالكامل (المشتركة مع المحفظة)، وستحتاج لإنشاء كلمة مرور جديدة فورًا.</p>
+                <div style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                  <button style={styles.logoutBtn} onClick={resetAdminPassword}>تأكيد إعادة التعيين</button>
+                  <button style={styles.smallGhostBtn} onClick={() => setForgotPassConfirm(false)}>تراجع</button>
+                </div>
+              </>
+            ) : (
+              <>
+                {!adminPasswordHash && (
+                  <p style={styles.hint}>لا توجد كلمة مرور إدارة بعد. أنشئ واحدة الآن (ستُستخدم للمحفظة والصندوق معًا).</p>
+                )}
+                <label style={styles.fieldLabel}>كلمة المرور</label>
+                <input
+                  type="password"
+                  style={styles.input}
+                  value={loginPass}
+                  onChange={(e) => setLoginPass(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+                />
+                {!adminPasswordHash && (
+                  <>
+                    <label style={styles.fieldLabel}>تأكيد كلمة المرور</label>
+                    <input type="password" style={styles.input} value={loginConfirm} onChange={(e) => setLoginConfirm(e.target.value)} />
+                  </>
+                )}
+                <label style={styles.checkboxRow}>
+                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} />
+                  <span>تذكرني على هذا الجهاز</span>
+                </label>
+                {loginError && <p style={styles.errorText}>{loginError}</p>}
+                <button style={styles.primaryBtn} onClick={handleLogin}>
+                  <LogIn size={16} /> {adminPasswordHash ? "دخول" : "إنشاء وتسجيل الدخول"}
+                </button>
+                {adminPasswordHash && (
+                  <button style={styles.forgotLink} onClick={() => setForgotPassConfirm(true)}>نسيت كلمة المرور؟</button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ===== Change password modal ===== */}
+      {changePassOpen && (
+        <div style={styles.overlay} onClick={() => setChangePassOpen(false)}>
+          <div style={styles.modal} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.modalHeader}>
+              <h3 style={styles.modalTitle}>تغيير كلمة مرور الإدارة</h3>
+              <button style={styles.iconBtn} onClick={() => setChangePassOpen(false)}><X size={18} /></button>
+            </div>
+            <label style={styles.fieldLabel}>كلمة المرور الحالية</label>
+            <input type="password" style={styles.input} value={oldPass} onChange={(e) => setOldPass(e.target.value)} />
+            <label style={styles.fieldLabel}>كلمة المرور الجديدة</label>
+            <input type="password" style={styles.input} value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+            <label style={styles.fieldLabel}>تأكيد كلمة المرور الجديدة</label>
+            <input type="password" style={styles.input} value={newPass2} onChange={(e) => setNewPass2(e.target.value)} />
+            <button style={styles.primaryBtn} onClick={handleChangePassword}>حفظ كلمة المرور الجديدة</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* =========================================================================
+   AppRoot: الشاشة الرئيسية — تختار بين "المحفظة" و"الصندوق"، وتدير حساب
+   الإدارة المشترك وإعدادات مزامنة GitHub المشتركة بين الاثنين.
+   ========================================================================= */
+export default function AppRoot() {
+  const [activeModule, setActiveModule] = useState(null); // null | "wallet" | "box"
+  const [authLoading, setAuthLoading] = useState(true);
+
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [adminPasswordHash, setAdminPasswordHash] = useState(null);
+
+  const [ghToken, setGhToken] = useState("");
+  const [ghGistId, setGhGistId] = useState("");
+  const [autoBackupEnabled, setAutoBackupEnabled] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const dev = await window.storage.get(ADMIN_DEVICE_KEY, false);
+        if (dev && dev.value === "1") setIsAdmin(true);
+      } catch (e) {}
+
+      let authFound = false;
+      try {
+        const auth = await window.storage.get(ADMIN_AUTH_KEY, false);
+        if (auth && auth.value) {
+          const parsedAuth = JSON.parse(auth.value);
+          setAdminPasswordHash(parsedAuth.passwordHash || null);
+          authFound = true;
+        }
+      } catch (e) {
+        // مفتاح غير موجود بعد (أول تشغيل) — window.storage.get يرمي خطأ في هذه الحالة
+      }
+      if (!authFound) {
+        // ترحيل: إذا كانت كلمة مرور قديمة محفوظة داخل بيانات المحفظة نفسها، انقلها هنا
+        let migratedHash = null;
+        try {
+          const walletRes = await window.storage.get(STORAGE_KEY, false);
+          if (walletRes && walletRes.value) {
+            const parsedWallet = JSON.parse(walletRes.value);
+            if (parsedWallet.adminPasswordHash) migratedHash = parsedWallet.adminPasswordHash;
+          }
+        } catch (e) {}
+        const finalHash = migratedHash || DEFAULT_ADMIN_HASH;
+        setAdminPasswordHash(finalHash);
+        try {
+          await window.storage.set(ADMIN_AUTH_KEY, JSON.stringify({ passwordHash: finalHash }), false);
+        } catch (e) {}
+      }
+
+      try {
+        const gh = await window.storage.get(GH_CONFIG_KEY, false);
+        if (gh && gh.value) {
+          const parsedGh = JSON.parse(gh.value);
+          setGhToken(parsedGh.token || "");
+          setGhGistId(parsedGh.gistId || "");
+          setAutoBackupEnabled(!!parsedGh.autoBackup);
+        }
+      } catch (e) {}
+
+      setAuthLoading(false);
+    })();
+  }, []);
+
+  async function persistAdminHash(hash) {
+    setAdminPasswordHash(hash);
+    try {
+      await window.storage.set(ADMIN_AUTH_KEY, JSON.stringify({ passwordHash: hash }), false);
+    } catch (e) {}
+  }
+
+  async function persistGhConfig(token, gistId, autoBackup = autoBackupEnabled) {
+    try {
+      await window.storage.set(GH_CONFIG_KEY, JSON.stringify({ token, gistId, autoBackup }), false);
+    } catch (e) {}
+  }
+
+  const sharedProps = {
+    isAdmin,
+    setIsAdmin,
+    adminPasswordHash,
+    persistAdminHash,
+    ghToken,
+    setGhToken,
+    ghGistId,
+    setGhGistId,
+    autoBackupEnabled,
+    setAutoBackupEnabled,
+    persistGhConfig,
+    onBack: () => setActiveModule(null),
+  };
+
+  if (authLoading) {
+    return (
+      <div style={styles.loadingWrap}>
+        <FontImport />
+        <div style={styles.loadingSeal} />
+      </div>
+    );
+  }
+
+  if (!activeModule) {
+    return (
+      <div dir="rtl" lang="ar" style={styles.selectorWrap}>
+        <FontImport />
+        <h1 style={styles.selectorTitle}>اختر القسم</h1>
+        <div style={styles.selectorCards}>
+          <button style={styles.selectorCard} onClick={() => setActiveModule("wallet")}>
+            <span style={styles.selectorEmoji}>💰</span>
+            <span style={styles.selectorCardTitle}>المحفظة</span>
+            <span style={styles.selectorCardDesc}>الادخار الشهري، المتأخرات، والاقتطاعات</span>
+          </button>
+          <button style={styles.selectorCard} onClick={() => setActiveModule("box")}>
+            <span style={styles.selectorEmoji}>📦</span>
+            <span style={styles.selectorCardTitle}>الصندوق</span>
+            <span style={styles.selectorCardDesc}>توزيع مبلغ على البيوت حسب عدد الأشخاص</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (activeModule === "wallet") return <WalletDashboard {...sharedProps} />;
+  return <BoxDashboard {...sharedProps} />;
 }
 
 function AnnualTable({ data, year, monthTotals, grandTotal, totalPaidToDate, printMode }) {
@@ -1582,9 +2512,17 @@ const styles = {
   app: { fontFamily: "'Tajawal', sans-serif", background: "#FAF6EE", color: "#1B2A22", minHeight: "100vh", padding: "16px 14px 40px", maxWidth: 480, margin: "0 auto" },
   loadingWrap: { minHeight: "50vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, background: "#FAF6EE" },
   loadingSeal: { width: 56, height: 56, borderRadius: "50%", border: "4px solid #C9A227", borderTopColor: "transparent", animation: "spin 0.9s linear infinite" },
+  selectorWrap: { minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 24, background: "#FAF6EE", padding: "24px 16px" },
+  selectorTitle: { fontFamily: "'Cairo', sans-serif", fontWeight: 800, fontSize: 22, color: "#1B2A22", margin: 0 },
+  selectorCards: { display: "flex", flexDirection: "column", gap: 16, width: "100%", maxWidth: 360 },
+  selectorCard: { display: "flex", flexDirection: "column", alignItems: "center", gap: 6, width: "100%", padding: "28px 16px", borderRadius: 20, border: "none", background: "#fff", boxShadow: "0 4px 18px rgba(11,110,79,0.12)", cursor: "pointer" },
+  selectorEmoji: { fontSize: 40 },
+  selectorCardTitle: { fontFamily: "'Cairo', sans-serif", fontWeight: 800, fontSize: 18, color: "#0B6E4F" },
+  selectorCardDesc: { fontFamily: "'Tajawal', sans-serif", fontSize: 12.5, color: "#6b7d73", textAlign: "center" },
   toast: { position: "fixed", top: 14, left: "50%", transform: "translateX(-50%)", background: "#1B2A22", color: "#fff", padding: "10px 18px", borderRadius: 999, fontSize: 13, zIndex: 200, boxShadow: "0 8px 20px rgba(0,0,0,0.25)" },
   headerCard: { background: "linear-gradient(160deg, #0B6E4F 0%, #084A36 100%)", borderRadius: 22, padding: "22px 18px", color: "#fff", display: "flex", flexDirection: "column", alignItems: "center", gap: 14, boxShadow: "0 10px 28px rgba(8,74,54,0.28)" },
-  adminBadgeRow: { alignSelf: "flex-start", width: "100%", display: "flex", justifyContent: "flex-start" },
+  adminBadgeRow: { alignSelf: "flex-start", width: "100%", display: "flex", justifyContent: "space-between", alignItems: "center" },
+  backHomeBtn: { background: "rgba(255,255,255,0.14)", border: "none", color: "#fff", fontSize: 12, padding: "6px 14px", borderRadius: 999, fontFamily: "'Tajawal', sans-serif", fontWeight: 700, cursor: "pointer" },
   adminBadgeOn: { display: "inline-flex", alignItems: "center", gap: 5, background: "rgba(255,255,255,0.2)", color: "#fff", fontSize: 11, padding: "4px 10px", borderRadius: 999, fontFamily: "'Tajawal', sans-serif", fontWeight: 700 },
   adminBadgeOff: { display: "inline-flex", alignItems: "center", gap: 5, background: "rgba(0,0,0,0.18)", color: "#fff", fontSize: 11, padding: "4px 10px", borderRadius: 999, border: "none", fontFamily: "'Tajawal', sans-serif", fontWeight: 700 },
   sealWrap: { display: "flex", justifyContent: "center" },
