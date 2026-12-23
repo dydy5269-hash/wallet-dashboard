@@ -918,6 +918,28 @@ function WalletDashboard({
   }).filter(x => x.totalOwed > 0).sort((a, b) => b.totalOwed - a.totalOwed);
   const totalArrears = -arrearsList.reduce((s, x) => s + x.totalOwed, 0);
 
+  // إجمالي التأخيرات الفعلية لكل الأعضاء خلال سنة العرض الحالية (من يناير وحتى الشهر المعروض حاليًا)
+  // محسوب مباشرة من سجل الدفعات الفعلي لكل شهر، وليس من رقم "متأخرات سابقة" اليدوي
+  const yearToDateArrears = data.members.map(m => {
+    let missedMonths = 0;
+    let owedAmount = 0;
+    for (let mi = 0; mi <= data.selectedMonthIndex; mi++) {
+      const paid = m.payments[mKey(data.selectedYear, mi)] || 0;
+      if (paid < data.monthlyDue) {
+        missedMonths += 1;
+        owedAmount += data.monthlyDue - paid;
+      }
+    }
+    return {
+      id: m.id,
+      name: m.name,
+      missedMonths,
+      owedAmount
+    };
+  }).sort((a, b) => b.owedAmount - a.owedAmount);
+  const yearToDateTotalMonths = yearToDateArrears.reduce((s, x) => s + x.missedMonths, 0);
+  const yearToDateTotalAmount = yearToDateArrears.reduce((s, x) => s + x.owedAmount, 0);
+
   // صياغة عدد الأشهر بالعربي (شهر / شهرين / ٣ أشهر ...)
   function monthsLabel(n) {
     if (n <= 0) return "";
@@ -1321,7 +1343,8 @@ function WalletDashboard({
   return /*#__PURE__*/React.createElement("div", {
     dir: "rtl",
     lang: "ar",
-    style: styles.app
+    style: styles.app,
+    className: "app-shell"
   }, /*#__PURE__*/React.createElement(FontImport, null), toast && /*#__PURE__*/React.createElement("div", {
     style: styles.toast
   }, toast), /*#__PURE__*/React.createElement("div", {
@@ -1689,6 +1712,34 @@ function WalletDashboard({
   }, x.unpaidThisMonth && /*#__PURE__*/React.createElement("span", null, "متأخر هذا الشهر (", fmt(x.owedThisMonth), " ر.ع)"), x.unpaidThisMonth && x.legacyOwed > 0 && /*#__PURE__*/React.createElement("span", null, " · "), x.legacyOwed > 0 && /*#__PURE__*/React.createElement("span", null, "متأخرات سابقة (", monthsLabel(x.legacyMonths), " — ", fmt(x.legacyOwed), " ر.ع)"))), /*#__PURE__*/React.createElement("div", {
     style: styles.arrearsTotalAmount
   }, "-", fmt(x.totalOwed), " ر.ع")))), /*#__PURE__*/React.createElement("div", {
+    style: styles.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, "إجمالي تأخيرات عام ", data.selectedYear, " (حتى شهر ", MONTHS_AR[data.selectedMonthIndex], ")"), /*#__PURE__*/React.createElement("div", {
+    style: styles.currentBalanceBanner
+  }, /*#__PURE__*/React.createElement("span", null, "الإجمالي لكل الأعضاء:"), /*#__PURE__*/React.createElement("span", {
+    style: styles.currentBalanceBannerAmount
+  }, monthsLabel(yearToDateTotalMonths), " — ", fmt(yearToDateTotalAmount), " ر.ع")), yearToDateArrears.filter(x => x.missedMonths > 0).length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...styles.hint,
+      textAlign: "center",
+      padding: "12px 0"
+    }
+  }, "لا يوجد أي شهر متأخر لأي عضو هذا العام 🎉") : yearToDateArrears.filter(x => x.missedMonths > 0).map(x => /*#__PURE__*/React.createElement("div", {
+    key: x.id,
+    style: styles.arrearsListRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.memberName
+  }, x.name), /*#__PURE__*/React.createElement("div", {
+    style: styles.arrearsBreakdown
+  }, /*#__PURE__*/React.createElement("span", null, monthsLabel(x.missedMonths), " متأخرة هذا العام"))), /*#__PURE__*/React.createElement("div", {
+    style: styles.arrearsTotalAmount
+  }, "-", fmt(x.owedAmount), " ر.ع")))), /*#__PURE__*/React.createElement("div", {
     style: styles.card
   }, /*#__PURE__*/React.createElement("div", {
     style: styles.statsHeaderRow,
@@ -2708,7 +2759,8 @@ function BoxDashboard({
   return /*#__PURE__*/React.createElement("div", {
     dir: "rtl",
     lang: "ar",
-    style: styles.app
+    style: styles.app,
+    className: "app-shell"
   }, /*#__PURE__*/React.createElement(FontImport, null), toast && /*#__PURE__*/React.createElement("div", {
     style: styles.toast
   }, toast), /*#__PURE__*/React.createElement("div", {
@@ -3465,6 +3517,17 @@ function FontImport() {
       @keyframes spin { to { transform: rotate(360deg); } }
       button { cursor: pointer; }
       input:focus { outline: 2px solid #0B6E4F; outline-offset: 1px; }
+      /* على الجوال: عمود واحد بعرض مريح لليد. على الكمبيوتر: صفحة كاملة بعرض أوسع بدل عمود ضيق في المنتصف */
+      .app-shell { max-width: 480px; margin: 0 auto; width: 100%; }
+      @media (min-width: 700px) {
+        .app-shell { max-width: 680px; }
+      }
+      @media (min-width: 1000px) {
+        .app-shell { max-width: 900px; }
+      }
+      @media (min-width: 1300px) {
+        .app-shell { max-width: 1100px; }
+      }
     `);
 }
 const printStyles = {
@@ -3497,9 +3560,7 @@ const styles = {
     background: "#FAF6EE",
     color: "#1B2A22",
     minHeight: "100vh",
-    padding: "16px 14px 40px",
-    maxWidth: 480,
-    margin: "0 auto"
+    padding: "16px 14px 40px"
   },
   loadingWrap: {
     minHeight: "50vh",
