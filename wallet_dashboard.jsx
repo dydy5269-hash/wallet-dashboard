@@ -475,6 +475,21 @@ function WalletDashboard({
     return { ...w, balanceBefore: before, balanceAfter: after };
   });
 
+  // إجمالي الاستقطاعات مجمّعًا حسب السنة (مستخرجة من تاريخ كل عملية)
+  const withdrawalsByYear = Object.values(
+    data.withdrawals.reduce((acc, w) => {
+      const y = (w.date || "").slice(0, 4) || "غير محدد";
+      if (!acc[y]) acc[y] = { year: y, total: 0, count: 0 };
+      acc[y].total += Number(w.amount || 0);
+      acc[y].count += 1;
+      return acc;
+    }, {})
+  ).sort((a, b) => b.year.localeCompare(a.year));
+  const currentYearStr = String(data.selectedYear);
+  const totalWithdrawalsThisYear = data.withdrawals
+    .filter((w) => (w.date || "").slice(0, 4) === currentYearStr)
+    .reduce((s, w) => s + Number(w.amount || 0), 0);
+
   // قائمة المتأخرين: متأخرات سابقة + عدم دفع الشهر المعروض حاليًا
   const arrearsList = data.members
     .map((m) => {
@@ -1225,6 +1240,25 @@ function WalletDashboard({
               <AnnualTable data={data} year={yearForStats} monthTotals={monthTotals} grandTotal={grandTotal} totalPaidToDate={totalPaidToDate} />
             </div>
           </div>
+
+          {data.withdrawals.length > 0 && (
+            <div style={styles.card} className="no-print">
+              <h3 style={styles.sectionTitle}>إجمالي الاستقطاعات حسب السنة</h3>
+              <div style={styles.currentBalanceBanner}>
+                <span>إجمالي سنة {currentYearStr}:</span>
+                <span style={styles.currentBalanceBannerAmount}>{fmt(totalWithdrawalsThisYear)} ر.ع</span>
+              </div>
+              {withdrawalsByYear.map((y) => (
+                <div key={y.year} style={styles.arrearsListRow}>
+                  <div style={{ flex: 1 }}>
+                    <div style={styles.memberName}>سنة {y.year}</div>
+                    <div style={styles.arrearsBreakdown}><span>{y.count} عملية اقتطاع</span></div>
+                  </div>
+                  <div style={styles.arrearsTotalAmount}>-{fmt(y.total)} ر.ع</div>
+                </div>
+              ))}
+            </div>
+          )}
 
           <div style={styles.card} className="no-print">
             <div style={styles.statsHeaderRow}>
