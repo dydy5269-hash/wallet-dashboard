@@ -1022,6 +1022,9 @@ function WalletDashboard({
           <div style={styles.card} className="no-print">
             {data.members.map((m) => {
               const thisMonth = m.payments[selKey] || 0;
+              const unpaidThisMonth = thisMonth < data.monthlyDue;
+              const legacyMonths = data.monthlyDue > 0 ? Math.round(Math.abs(Math.min(m.arrears, 0)) / data.monthlyDue) : 0;
+              const totalMonthsLate = legacyMonths + (unpaidThisMonth ? 1 : 0);
               return (
                 <div key={m.id} style={styles.memberRow}>
                   {isAdmin && (
@@ -1054,14 +1057,16 @@ function WalletDashboard({
                       </div>
                     )}
                     <div style={styles.memberTotal}>الإجمالي منذ البداية: {fmt(totalPaidToDate(m))} ر.ع</div>
-                    {(m.arrears < 0 || thisMonth < data.monthlyDue) && (
+                    {(m.arrears < 0 || unpaidThisMonth) && (
                       <div style={styles.arrearsRow}>
-                        {thisMonth < data.monthlyDue && (
-                          <span style={styles.unpaidTag}>متأخر هذا الشهر</span>
+                        {unpaidThisMonth && (
+                          <span style={styles.unpaidTag}>
+                            متأخر هذا الشهر{totalMonthsLate > 0 ? ` — إجمالي ${monthsLabel(totalMonthsLate)} متأخرة` : ""}
+                          </span>
                         )}
                         {m.arrears < 0 && (
                           <>
-                            <span style={styles.arrearsTag}>{fmt(m.arrears)} متأخرات سابقة ({monthsLabel(data.monthlyDue > 0 ? Math.round(Math.abs(m.arrears) / data.monthlyDue) : 0)})</span>
+                            <span style={styles.arrearsTag}>{fmt(m.arrears)} متأخرات سابقة ({monthsLabel(legacyMonths)})</span>
                             {isAdmin && (
                               <button style={styles.payArrearsBtn} onClick={() => payArrears(m.id)}>تسديد {data.monthlyDue}</button>
                             )}
