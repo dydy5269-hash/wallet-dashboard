@@ -897,6 +897,21 @@ function WalletDashboard({
     };
   });
 
+  // إجمالي الاستقطاعات مجمّعًا حسب السنة (مستخرجة من تاريخ كل عملية)
+  const withdrawalsByYear = Object.values(data.withdrawals.reduce((acc, w) => {
+    const y = (w.date || "").slice(0, 4) || "غير محدد";
+    if (!acc[y]) acc[y] = {
+      year: y,
+      total: 0,
+      count: 0
+    };
+    acc[y].total += Number(w.amount || 0);
+    acc[y].count += 1;
+    return acc;
+  }, {})).sort((a, b) => b.year.localeCompare(a.year));
+  const currentYearStr = String(data.selectedYear);
+  const totalWithdrawalsThisYear = data.withdrawals.filter(w => (w.date || "").slice(0, 4) === currentYearStr).reduce((s, w) => s + Number(w.amount || 0), 0);
+
   // قائمة المتأخرين: متأخرات سابقة + عدم دفع الشهر المعروض حاليًا
   const arrearsList = data.members.map(m => {
     const thisMonthPaid = m.payments[selKey] || 0;
@@ -1777,7 +1792,29 @@ function WalletDashboard({
     monthTotals: monthTotals,
     grandTotal: grandTotal,
     totalPaidToDate: totalPaidToDate
-  }))), /*#__PURE__*/React.createElement("div", {
+  }))), data.withdrawals.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: styles.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("h3", {
+    style: styles.sectionTitle
+  }, "إجمالي الاستقطاعات حسب السنة"), /*#__PURE__*/React.createElement("div", {
+    style: styles.currentBalanceBanner
+  }, /*#__PURE__*/React.createElement("span", null, "إجمالي سنة ", currentYearStr, ":"), /*#__PURE__*/React.createElement("span", {
+    style: styles.currentBalanceBannerAmount
+  }, fmt(totalWithdrawalsThisYear), " ر.ع")), withdrawalsByYear.map(y => /*#__PURE__*/React.createElement("div", {
+    key: y.year,
+    style: styles.arrearsListRow
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: styles.memberName
+  }, "سنة ", y.year), /*#__PURE__*/React.createElement("div", {
+    style: styles.arrearsBreakdown
+  }, /*#__PURE__*/React.createElement("span", null, y.count, " عملية اقتطاع"))), /*#__PURE__*/React.createElement("div", {
+    style: styles.arrearsTotalAmount
+  }, "-", fmt(y.total), " ر.ع")))), /*#__PURE__*/React.createElement("div", {
     style: styles.card,
     className: "no-print"
   }, /*#__PURE__*/React.createElement("div", {
