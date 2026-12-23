@@ -354,29 +354,29 @@ function Icon({
 }) {
   const map = {
     Plus: "+",
-    Minus: "−",
-    X: "×",
-    Check: "✓",
-    ChevronRight: "›",
-    ChevronLeft: "‹",
-    Trash2: "🗑️",
-    Copy: "📋",
-    Share2: "↗️",
-    Printer: "🖨️",
-    CalendarDays: "📅",
-    Users: "👥",
-    ScrollText: "📜",
-    ArrowRightLeft: "⇄",
-    Pencil: "✏️",
-    Lock: "🔒",
-    LogIn: "↪️",
-    LogOut: "↩️",
-    Settings: "⚙️",
-    UploadCloud: "⬆️",
-    DownloadCloud: "⬇️",
-    Github: "🐙"
+    Minus: "\u2212",
+    X: "\u00D7",
+    Check: "\u2713",
+    ChevronRight: "\u203A",
+    ChevronLeft: "\u2039",
+    Trash2: "\uD83D\uDDD1\uFE0F",
+    Copy: "\uD83D\uDCCB",
+    Share2: "\u2197\uFE0F",
+    Printer: "\uD83D\uDDA8\uFE0F",
+    CalendarDays: "\uD83D\uDCC5",
+    Users: "\uD83D\uDC65",
+    ScrollText: "\uD83D\uDCDC",
+    ArrowRightLeft: "\u21C4",
+    Pencil: "\u270F\uFE0F",
+    Lock: "\uD83D\uDD12",
+    LogIn: "\u21AA\uFE0F",
+    LogOut: "\u21A9\uFE0F",
+    Settings: "\u2699\uFE0F",
+    UploadCloud: "\u2B06\uFE0F",
+    DownloadCloud: "\u2B07\uFE0F",
+    Github: "\uD83D\uDC19"
   };
-  const glyph = map[name] || "•";
+  const glyph = map[name] || "\u2022";
   return React.createElement("span", {
     style: {
       fontSize: size,
@@ -1510,6 +1510,9 @@ function WalletDashboard({
     className: "no-print"
   }, data.members.map(m => {
     const thisMonth = m.payments[selKey] || 0;
+    const unpaidThisMonth = thisMonth < data.monthlyDue;
+    const legacyMonths = data.monthlyDue > 0 ? Math.round(Math.abs(Math.min(m.arrears, 0)) / data.monthlyDue) : 0;
+    const totalMonthsLate = legacyMonths + (unpaidThisMonth ? 1 : 0);
     return /*#__PURE__*/React.createElement("div", {
       key: m.id,
       style: styles.memberRow
@@ -1558,13 +1561,13 @@ function WalletDashboard({
       size: 12
     }))), /*#__PURE__*/React.createElement("div", {
       style: styles.memberTotal
-    }, "الإجمالي منذ البداية: ", fmt(totalPaidToDate(m)), " ر.ع"), (m.arrears < 0 || thisMonth < data.monthlyDue) && /*#__PURE__*/React.createElement("div", {
+    }, "الإجمالي منذ البداية: ", fmt(totalPaidToDate(m)), " ر.ع"), (m.arrears < 0 || unpaidThisMonth) && /*#__PURE__*/React.createElement("div", {
       style: styles.arrearsRow
-    }, thisMonth < data.monthlyDue && /*#__PURE__*/React.createElement("span", {
+    }, unpaidThisMonth && /*#__PURE__*/React.createElement("span", {
       style: styles.unpaidTag
-    }, "متأخر هذا الشهر"), m.arrears < 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
+    }, "متأخر هذا الشهر", totalMonthsLate > 0 ? ` — إجمالي ${monthsLabel(totalMonthsLate)} متأخرة` : ""), m.arrears < 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("span", {
       style: styles.arrearsTag
-    }, fmt(m.arrears), " متأخرات سابقة (", monthsLabel(data.monthlyDue > 0 ? Math.round(Math.abs(m.arrears) / data.monthlyDue) : 0), ")"), isAdmin && /*#__PURE__*/React.createElement("button", {
+    }, fmt(m.arrears), " متأخرات سابقة (", monthsLabel(legacyMonths), ")"), isAdmin && /*#__PURE__*/React.createElement("button", {
       style: styles.payArrearsBtn,
       onClick: () => payArrears(m.id)
     }, "تسديد ", data.monthlyDue)))), isAdmin ? /*#__PURE__*/React.createElement("div", {
