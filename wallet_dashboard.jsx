@@ -499,6 +499,25 @@ function WalletDashboard({
     .sort((a, b) => b.totalOwed - a.totalOwed);
   const totalArrears = -arrearsList.reduce((s, x) => s + x.totalOwed, 0);
 
+  // إجمالي التأخيرات الفعلية لكل الأعضاء خلال سنة العرض الحالية (من يناير وحتى الشهر المعروض حاليًا)
+  // محسوب مباشرة من سجل الدفعات الفعلي لكل شهر، وليس من رقم "متأخرات سابقة" اليدوي
+  const yearToDateArrears = data.members
+    .map((m) => {
+      let missedMonths = 0;
+      let owedAmount = 0;
+      for (let mi = 0; mi <= data.selectedMonthIndex; mi++) {
+        const paid = m.payments[mKey(data.selectedYear, mi)] || 0;
+        if (paid < data.monthlyDue) {
+          missedMonths += 1;
+          owedAmount += data.monthlyDue - paid;
+        }
+      }
+      return { id: m.id, name: m.name, missedMonths, owedAmount };
+    })
+    .sort((a, b) => b.owedAmount - a.owedAmount);
+  const yearToDateTotalMonths = yearToDateArrears.reduce((s, x) => s + x.missedMonths, 0);
+  const yearToDateTotalAmount = yearToDateArrears.reduce((s, x) => s + x.owedAmount, 0);
+
   // صياغة عدد الأشهر بالعربي (شهر / شهرين / ٣ أشهر ...)
   function monthsLabel(n) {
     if (n <= 0) return "";
@@ -921,7 +940,7 @@ function WalletDashboard({
   const grandTotal = monthTotals.reduce((s, v) => s + v, 0);
 
   return (
-    <div dir="rtl" lang="ar" style={styles.app}>
+    <div dir="rtl" lang="ar" style={styles.app} className="app-shell">
       <FontImport />
       {toast && <div style={styles.toast}>{toast}</div>}
 
@@ -1161,6 +1180,31 @@ function WalletDashboard({
                   <div style={styles.arrearsTotalAmount}>-{fmt(x.totalOwed)} ر.ع</div>
                 </div>
               ))
+            )}
+          </div>
+
+          <div style={styles.card} className="no-print">
+            <h3 style={styles.sectionTitle}>إجمالي تأخيرات عام {data.selectedYear} (حتى شهر {MONTHS_AR[data.selectedMonthIndex]})</h3>
+            <div style={styles.currentBalanceBanner}>
+              <span>الإجمالي لكل الأعضاء:</span>
+              <span style={styles.currentBalanceBannerAmount}>{monthsLabel(yearToDateTotalMonths)} — {fmt(yearToDateTotalAmount)} ر.ع</span>
+            </div>
+            {yearToDateArrears.filter((x) => x.missedMonths > 0).length === 0 ? (
+              <p style={{ ...styles.hint, textAlign: "center", padding: "12px 0" }}>لا يوجد أي شهر متأخر لأي عضو هذا العام 🎉</p>
+            ) : (
+              yearToDateArrears
+                .filter((x) => x.missedMonths > 0)
+                .map((x) => (
+                  <div key={x.id} style={styles.arrearsListRow}>
+                    <div style={{ flex: 1 }}>
+                      <div style={styles.memberName}>{x.name}</div>
+                      <div style={styles.arrearsBreakdown}>
+                        <span>{monthsLabel(x.missedMonths)} متأخرة هذا العام</span>
+                      </div>
+                    </div>
+                    <div style={styles.arrearsTotalAmount}>-{fmt(x.owedAmount)} ر.ع</div>
+                  </div>
+                ))
             )}
           </div>
 
@@ -1959,7 +2003,7 @@ function BoxDashboard({
   }
 
   return (
-    <div dir="rtl" lang="ar" style={styles.app}>
+    <div dir="rtl" lang="ar" style={styles.app} className="app-shell">
       <FontImport />
       {toast && <div style={styles.toast}>{toast}</div>}
 
@@ -2502,6 +2546,17 @@ function FontImport() {
       @keyframes spin { to { transform: rotate(360deg); } }
       button { cursor: pointer; }
       input:focus { outline: 2px solid #0B6E4F; outline-offset: 1px; }
+      /* على الجوال: عمود واحد بعرض مريح لليد. على الكمبيوتر: صفحة كاملة بعرض أوسع بدل عمود ضيق في المنتصف */
+      .app-shell { max-width: 480px; margin: 0 auto; width: 100%; }
+      @media (min-width: 700px) {
+        .app-shell { max-width: 680px; }
+      }
+      @media (min-width: 1000px) {
+        .app-shell { max-width: 900px; }
+      }
+      @media (min-width: 1300px) {
+        .app-shell { max-width: 1100px; }
+      }
     `}</style>
   );
 }
@@ -2514,7 +2569,7 @@ const printStyles = {
 };
 
 const styles = {
-  app: { fontFamily: "'Tajawal', sans-serif", background: "#FAF6EE", color: "#1B2A22", minHeight: "100vh", padding: "16px 14px 40px", maxWidth: 480, margin: "0 auto" },
+  app: { fontFamily: "'Tajawal', sans-serif", background: "#FAF6EE", color: "#1B2A22", minHeight: "100vh", padding: "16px 14px 40px" },
   loadingWrap: { minHeight: "50vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, background: "#FAF6EE" },
   loadingSeal: { width: 56, height: 56, borderRadius: "50%", border: "4px solid #C9A227", borderTopColor: "transparent", animation: "spin 0.9s linear infinite" },
   selectorWrap: { minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 24, background: "#FAF6EE", padding: "24px 16px" },
